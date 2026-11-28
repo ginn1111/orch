@@ -5,6 +5,7 @@ export const PHASE_STATE = {
   review: 'REVIEWING',
   published: 'READY_TO_MERGE',
   waiting: 'WAITING',
+  refresh: 'REVIEWING', // #9: merging a re-reviewed dependency head, then reviewed again
   blocking: 'REVIEWING', // a Blocked Run the Inbox has not taken yet: the state is unchanged until it has
   blocked: 'NEED_DECISION',
   // #7: a Human Decision is being applied (Scribe running, waiting for the human's manual fix, or abandoning).
@@ -13,7 +14,8 @@ export const PHASE_STATE = {
   abandoning: 'RECONCILING',
 };
 
-export const stateOf = (task) => PHASE_STATE[task.phase];
+/** A Task held behind a dependency that is being changed (#9) is WAITING, whatever phase it was in. */
+export const stateOf = (task) => (task.held ? 'WAITING' : PHASE_STATE[task.phase]);
 
 /** The spec's Parent PR state, once the Parent PR exists. */
 export const parentPrStateOf = (handoff) => (handoff.parentPr?.number && !handoff.parentPr.closed ? (handoff.parentPr.ready ? 'PARENT_PR_READY' : 'PARENT_PR_DRAFT') : undefined);

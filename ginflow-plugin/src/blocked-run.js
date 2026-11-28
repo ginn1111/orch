@@ -11,15 +11,17 @@ export const MAX_PATCH_CHARS = 200_000;
 const SUMMARY = {
   escalate: (task, def) => `Task ${task.taskId} (${def.title}) hit a Decision Boundary of the Shaped Spec during review.`,
   loops_exhausted: (task, def, maxLoops) => `Task ${task.taskId} (${def.title}) still has defects after ${maxLoops} review loops.`,
-  dependency_conflict: (task, def) => `Task ${task.taskId} (${def.title}) could not start: its dependencies' reviewed work conflicts when merged.`,
+  dependency_conflict: (task, def) => `Task ${task.taskId} (${def.title}) could not take its dependencies' reviewed work: it conflicts when merged.`,
+  change_requested: (task, def) => `A change was requested to the published work of Task ${task.taskId} (${def.title}).`,
 };
 
 /**
  * Record a Blocked Run for `task` at `commit`. `block` is `{ kind, findings, questions }` (see `decide`);
  * `patch: false` means no patch (a dependency merge that never produced a base).
  */
-export function startBlockedRun(ctx, task, { kind, findings, questions, commit, specRevision, title, maxLoops, patch }) {
-  task.pendingBlock = { kind, findings, questions, commit, specRevision, title, maxLoops, patch };
+export function startBlockedRun(ctx, task, { kind, findings, questions, commit, specRevision, title, maxLoops, patch, published }) {
+  // `task.blockSeq` (set when a Task is blocked, re-run, or refreshed again) keeps a later Blocked Run at the same commit from reusing an answered message's idempotency key.
+  task.pendingBlock = { kind, findings, questions, commit, keyCommit: task.blockSeq ? `${commit}#${task.blockSeq}` : commit, specRevision, title, maxLoops, patch, published };
   task.phase = 'blocking';
   task.step = null;
   ctx.save();
@@ -41,7 +43,8 @@ export function postBlockedRun(ctx, task) {
       slug: task.slug,
       taskId: task.taskId,
       specRevision: block.specRevision,
-      commit: block.commit,
+      commit: block.keyCommit,
+      published: block.published,
       title: block.title,
       summary,
       findings: block.findings,

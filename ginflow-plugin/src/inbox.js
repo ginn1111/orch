@@ -45,13 +45,15 @@ export function splitCommand(text) {
 const oneLine = (text) => String(text).replace(/\s*\n\s*/g, ' ').trim();
 const fence = (text) => '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
 
-function questionBlock({ prompt, choices = [] }, { slug, taskId }) {
+function questionBlock({ prompt, choices = [] }, { slug, taskId, published }) {
   return [
     ':::question',
     oneLine(prompt),
     '',
     `Stopped: Task ${taskId} cannot go on until this is answered`,
-    `Stakes: Task ${taskId} of spec ${slug} stays a Blocked Run; nothing is pushed or opened on GitHub meanwhile.`,
+    published
+      ? `Stakes: Task ${taskId} of spec ${slug} is held, and so is every Task stacked on it; its task PR stays open without \`ready_to_merge\`.`
+      : `Stakes: Task ${taskId} of spec ${slug} stays a Blocked Run; nothing is pushed or opened on GitHub meanwhile.`,
     ...(choices.length ? ['', ...choices.map((c) => `- [ ] ${oneLine(c)}`)] : []),
     ':::',
   ].join('\n');
@@ -62,13 +64,13 @@ function questionBlock({ prompt, choices = [] }, { slug, taskId }) {
  * Decision Boundary (or the standard three-choice question when there is none), then the patch as a fenced `diff` block.
  * `questions` is `[{ prompt, choices? }]`; `patch` is omitted from the body when empty (a dependency merge that never produced a base).
  */
-export function renderBlockedRun({ slug, taskId, title, summary, findings = [], questions = [], patch = '' }) {
+export function renderBlockedRun({ slug, taskId, title, summary, findings = [], questions = [], patch = '', published = false }) {
   const asked = questions.length
     ? questions
     : [{ prompt: `How should Task ${taskId} (${title}) go on?`, choices: [CHOICES.narrow, CHOICES.manual, CHOICES.abandon] }];
-  const parts = [`${summary}\n\nNothing was pushed and no pull request was opened.`];
+  const parts = [`${summary}\n\n${published ? 'The task pull request stays open; `ready_to_merge` was removed.' : 'Nothing was pushed and no pull request was opened.'}`];
   if (findings.length) parts.push(findings.map((f) => `- ${oneLine(f)}`).join('\n'));
-  parts.push(...asked.map((q) => questionBlock(q, { slug, taskId })));
+  parts.push(...asked.map((q) => questionBlock(q, { slug, taskId, published })));
   if (patch.trim()) {
     const f = fence(patch);
     parts.push(`Patch:\n\n${f}diff\n${patch.replace(/\n$/, '')}\n${f}`);
@@ -97,7 +99,7 @@ export function createInbox(config, env) {
      * (spec revision, task ID, commit), so a send that landed before its connection dropped is not posted twice.
      * @returns {{ threadId: string, messageId: string, cursor: string | undefined }}
      */
-    postBlockedRun({ slug, taskId, specRevision, commit, ...message }) {
+    postBlockedRun({ slug, taskId, specRevision, commit, ...message }) { // `commit` only builds the idempotency key; the patch comes in `message.patch`
       const { subject, body } = renderBlockedRun({ slug, taskId, ...message });
       const reply = inbox.call('send_message', { thread: threadName(slug, taskId), subject, body, idempotency_key: idempotencyKey({ specRevision, taskId, commit }) });
       if (!reply?.message_id || !reply?.thread_id) throw new InboxRefused('Inbox send_message did not return a message and thread id');

@@ -30,3 +30,22 @@ title = "Ginflow: attach a terminal to this Task's worktree"
 description = "Open a terminal in the worktree of the focused Ginflow Task."
 contexts = ["workspace"]
 command = ["node", "bin/attach.js"]
+
+# Request a change to a published Task: removes `ready_to_merge`, asks in the Task's Inbox thread and holds every Task stacked on it.
+# Once the fix passes review and the PR is updated, the new reviewed head is merged (never rebased) into each dependent Task, which is reviewed again.
+#   [[keys.command]] key = "prefix+b" type = "plugin_action" command = "ginflow.orchestrator.block"
+[[actions]]
+id = "block"
+title = "Ginflow: request a change to this published Task"
+description = "Block the focused published Ginflow Task: ready_to_merge off, a question in its Inbox thread, dependents held."
+contexts = ["workspace"]
+command = ["node", "bin/block.js"]
+
+# Force a re-run of the focused Task: it restarts at implementation.
+#   [[keys.command]] key = "prefix+r" type = "plugin_action" command = "ginflow.orchestrator.rerun"
+[[actions]]
+id = "rerun"
+title = "Ginflow: re-run this Task"
+description = "Restart the focused Ginflow Task at implementation."
+contexts = ["workspace"]
+command = ["node", "bin/rerun.js"]

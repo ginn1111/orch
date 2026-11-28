@@ -37,6 +37,8 @@ export function createPublisher(config, g, ghEnv) {
     openParentPR: ({ head, base, title, body }) => gh(['pr', 'create', '--draft', '--head', head, '--base', base, '--title', title, '--body-file', '-'], body),
     /** Mark the Parent PR ready for review. The plugin never merges or approves it. */
     markParentPRReady: (number) => void gh(['pr', 'ready', String(number)]),
+    /** Remove `ready_to_merge`: the PR no longer describes reviewed code. Safe when the label is absent. */
+    removeReadyLabel: (number) => void gh(['pr', 'edit', String(number), '--remove-label', READY_LABEL]),
     /** A task PR's `{ state: 'OPEN' | 'MERGED' | 'CLOSED', baseRefName }`. */
     prInfo: (number) => JSON.parse(gh(['pr', 'view', String(number), '--json', 'state,baseRefName'])),
     /** Retarget every open PR based on branch `from` to branch `to`, after the PR that merged `from` is merged. Returns the PR numbers. */

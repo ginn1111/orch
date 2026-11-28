@@ -119,11 +119,11 @@ export async function createWorld(options = {}) {
       });
     },
     /** Invoke a plugin action as a real process, as Herdr does from a keybinding: `await world.action('attach', { HERDR_WORKSPACE_ID })`. */
-    action(name, extraEnv = {}) {
+    action(name, extraEnv = {}, args = []) {
       const ambient = Object.fromEntries(Object.entries(gitEnv).filter(([k]) => !/^(HERDR_|GH_|GITHUB_|GINFLOW_)/.test(k)));
       const env = { ...ambient, HERDR_BIN_PATH: join(dirs.bin, 'herdr'), PATH: `${dirs.bin}:${process.env.PATH}`, FAKE_DIR: dirs.fake, GINFLOW_REPO: dirs.repo, HERDR_PLUGIN_STATE_DIR: dirs.state, ...extraEnv };
       return new Promise((resolve, reject) => {
-        const child = spawn('node', [join(pluginRoot, 'bin', `${name}.js`)], { cwd: root, env });
+        const child = spawn('node', [join(pluginRoot, 'bin', `${name}.js`), ...args], { cwd: root, env });
         let output = '';
         child.stdout.on('data', (d) => (output += d));
         child.stderr.on('data', (d) => (output += d));

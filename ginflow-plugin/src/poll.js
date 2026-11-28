@@ -4,6 +4,7 @@ import { advanceStep, createCao } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
 import { parentBranchDrift, renderDrift } from './drift.js';
 import { postBlockedRun, startBlockedRun } from './blocked-run.js';
+import { applyRequests, holdOrRefresh, refreshTask } from './change.js';
 import { advanceDecision, DECISION_PHASES } from './decisions.js';
 import { createGit } from './git.js';
 import { detectHandoffs } from './handoff.js';
@@ -101,7 +102,7 @@ function startTasks(ctx) {
       try {
         if (existing) closeWaitingWorkspace(ctx, existing);
         const { workspaceId, path, branch } = ensureTaskWorktree(ctx, { slug: handoff.slug, taskId: task.id, base: start, initialState: 'EXECUTING' });
-        const record = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, base: start, branch, path, workspaceId, phase: 'implement', step: null };
+        const record = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, base: start, branch, path, workspaceId, phase: 'implement', step: null, depHeads: Object.fromEntries(dependencies.map((d) => [d.taskId, d.reviewedCommit])) };
         if (dependencies.length > 1) {
           const merged = mergeDependencies(ctx, { path, branch, dependencies: dependencies.map((d) => ({ branch: d.branch, head: d.reviewedCommit })) });
           if (merged.conflict) {
@@ -197,6 +198,7 @@ function scribeRequest(ctx, task) {
 function publish(ctx, task, commit, verdict) {
   const { handoff, specRevision, def, criteria, protocol } = specContext(ctx, task);
   const dependsOn = def.dependsOn;
+  if (task.prNumber) ctx.publisher.removeReadyLabel(task.prNumber); // ready_to_merge is cleared before a replacement head is published
   // One dependency: the PR targets that dependency's branch (or where its PR was merged), so it shows only this Task's changes.
   const prBase = dependsOn.length === 1 ? stackedPrBase(ctx, ctx.state.tasks[taskKey(task.slug, dependsOn[0])]) : handoff.parentBranch;
   ctx.publisher.pushForPR({ branch: task.branch, parentBranch: prBase });
@@ -224,6 +226,8 @@ async function advanceTask(ctx, task) {
   const key = taskKey(task.slug, task.taskId);
   if (task.phase === 'published') watchMerge(ctx, task);
   if (task.phase === 'merged') return cleanUpMerged(ctx, task);
+  if (holdOrRefresh(ctx, task)) return; // #9: stacked on work that is being changed
+  if (task.phase === 'refresh') refreshTask(ctx, task, { specContext });
   task.loop ??= 1; // the current review loop; the Implementer's first run and the first review are loop 1
   if (DECISION_PHASES.has(task.phase)) await advanceDecision(ctx, task, { scribeRequest }); // a Blocked Run answered by a Decision Maker, or being applied
   if (task.phase === 'implement') {
@@ -270,6 +274,11 @@ export async function poll(config, log = console.log) {
     const ctx = createContext(config, log);
     handOff(ctx);
     reportRejections(ctx);
+    try {
+      applyRequests(ctx, { specContext }); // keybinding actions `block` and `rerun` (#9)
+    } catch (error) {
+      log(`requests: ${error.message}; will retry on the next poll`);
+    }
     // A Task that starts because its dependency just passed review is advanced in the same poll.
     const advanced = new Set();
     for (;;) {

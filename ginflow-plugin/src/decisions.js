@@ -102,12 +102,20 @@ async function reconcile(ctx, task, scribeRequest) {
     ctx.save();
     return void ctx.log(`${key}: the Scribe's work was dropped (${problem}); it runs again on the next poll`);
   }
+  if (task.prNumber) {
+    try {
+      ctx.publisher.removeReadyLabel(task.prNumber); // the spec changed: ready_to_merge no longer describes the reviewed code (publishing clears it again)
+    } catch (error) {
+      ctx.log(`${key}: could not remove ready_to_merge: ${error.message}`);
+    }
+  }
   // The spec on the Task branch now holds the decision: the Task is built and reviewed against it, from a fresh review loop.
   task.specCommit = ctx.g.revParse(task.branch);
   task.base ??= task.decision.headBefore; // a dependency conflict never had a base: the Task goes on from the first dependency's head
   task.loop = 1;
   task.defects = [];
   task.phase = 'implement';
+  if (task.refreshPending) Object.assign(task, { phase: 'refresh', resume: 'implement' }); // #9: the merge of the dependencies' reviewed heads still has to happen
   delete task.decision;
   ctx.save();
   ctx.log(`${key}: decision recorded in the spec at ${task.specCommit.slice(0, 8)}; restarting at implementation`);
@@ -124,6 +132,7 @@ function watchManualFix(ctx, task) {
   task.defects = [];
   task.step = null;
   task.phase = 'review';
+  if (task.refreshPending) Object.assign(task, { phase: 'refresh', resume: 'review' }); // the human resolved the conflict: the Task takes the heads (already merged) as its base, then is reviewed
   delete task.decision;
   ctx.save();
   ctx.log(`${taskKey(task.slug, task.taskId)}: manual fix committed at ${head.slice(0, 8)}; Review Gate runs again`);
