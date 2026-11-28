@@ -4,8 +4,9 @@ export const PHASE_STATE = {
   implement: 'EXECUTING',
   review: 'REVIEWING',
   published: 'READY_TO_MERGE',
-  held: 'NEED_DECISION',
   waiting: 'WAITING',
+  blocking: 'REVIEWING', // a Blocked Run the Inbox has not taken yet: the state is unchanged until it has
+  blocked: 'NEED_DECISION',
 };
 
 export const stateOf = (task) => PHASE_STATE[task.phase];

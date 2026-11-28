@@ -35,6 +35,9 @@ ${(tasks ?? [{ id: 'api', title: 'Token refresh endpoint', acceptance: ['AC-1', 
 - **AC-3**: The client refreshes silently.
 `;
 
+/** What `shape()` commits by default: one Task owning every criterion, so a Task never waits on another. Dependencies: pass `specText({ tasks })`. */
+const ONE_TASK_SPEC = specText({ tasks: [{ id: 'api', title: 'Token refresh endpoint', acceptance: ['AC-1', 'AC-2', 'AC-3'] }] });
+
 export async function createWorld(options = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ginflow-')));
   const dirs = { origin: join(root, 'origin.git'), repo: join(root, 'repo'), fake: join(root, 'fake'), bin: join(root, 'bin'), state: join(root, 'state') };
@@ -73,7 +76,7 @@ export async function createWorld(options = {}) {
     git,
     gitEnv,
     /** Create `branch` from main and commit a spec on it. Returns the shaped commit. */
-    shape({ branch = 'shape/auth-refresh', text = specText(), path = 'docs/shaped/auth-refresh.md', message = 'Shape: auth refresh' } = {}) {
+    shape({ branch = 'shape/auth-refresh', text = ONE_TASK_SPEC, path = 'docs/shaped/auth-refresh.md', message = 'Shape: auth refresh' } = {}) {
       git('checkout', '-q', '-B', branch, 'main');
       mkdirSync(dirname(join(dirs.repo, path)), { recursive: true });
       writeFileSync(join(dirs.repo, path), text);
@@ -132,6 +135,8 @@ export async function createWorld(options = {}) {
       writeFileSync(join(dirs.fake, 'gh.json'), JSON.stringify(gh));
     },
     inboxCalls: () => world.calls('plannotator'),
+    /** Messages the Inbox holds (one per idempotency key). */
+    inboxMessages: () => readFake('inbox.json', { messages: [] }).messages,
     ghCalls: () => world.calls('gh').map((c) => c.argv),
 
     async close() {

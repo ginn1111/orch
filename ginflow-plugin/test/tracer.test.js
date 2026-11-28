@@ -12,18 +12,15 @@ afterEach(async () => {
   await w.close();
 });
 
-// The tracer is the one-Task path: one Task owns every criterion. Stacking on a dependency is covered by stack.test.js.
-const shape = () => w.shape({ text: specText({ tasks: [{ id: 'api', title: 'Token refresh endpoint', acceptance: ['AC-1', 'AC-2', 'AC-3'] }] }) });
-
 const shapedAndPassing = () => {
-  const shaped = shape();
+  const shaped = w.shape();
   w.cao.queue(implementer(), reviewer('pass'));
   return shaped;
 };
 
 describe('handoff', () => {
   it('starts the Task on feat/{slug}/{task_id} at the shaped commit, opened as a Herdr workspace', async () => {
-    const shaped = shape();
+    const shaped = w.shape();
     w.git('checkout', '-q', 'shape/auth-refresh');
     w.commit('shape/auth-refresh', 'notes.md', 'parent drifted\n'); // the Parent Branch moves on after the handoff
     w.cao.queue({ state: 'running' });
@@ -120,7 +117,7 @@ describe('CAO steps', () => {
   });
 
   it('never starts a step that is still running, and reads its result by job id on later polls', async () => {
-    shape();
+    w.shape();
     w.cao.queue({ state: 'running' });
     await w.poll();
     await w.poll();
@@ -138,7 +135,7 @@ describe('CAO steps', () => {
   });
 
   it('retries a failed step on a later poll with a new job id', async () => {
-    shape();
+    w.shape();
     w.cao.queue({ state: 'error', error_message: 'worker crashed' }, implementer(), reviewer('pass'));
     await w.poll();
     assert.equal(w.cao.requests.length, 1);
@@ -187,7 +184,7 @@ describe('publishing', () => {
   });
 
   it('does not publish for a verdict other than pass', async () => {
-    shape();
+    w.shape();
     w.cao.queue(implementer(), reviewer('defects', { defects: ['missing 401 path'] }));
     await w.poll();
     assert.deepEqual(w.prs(), []);
@@ -195,7 +192,7 @@ describe('publishing', () => {
   });
 
   it('does not publish a reply with no parseable verdict', async () => {
-    shape();
+    w.shape();
     w.cao.queue(implementer(), { state: 'completed', last_message: 'LGTM, ship it!' });
     await w.poll();
     assert.deepEqual(w.prs(), []);
@@ -203,7 +200,7 @@ describe('publishing', () => {
   });
 
   it('does not publish a pass that judged another commit', async () => {
-    shape();
+    w.shape();
     w.cao.queue(implementer(), reviewer('pass', { commit: 'f'.repeat(40) }));
     await w.poll();
     assert.deepEqual(w.prs(), []);
@@ -211,7 +208,7 @@ describe('publishing', () => {
   });
 
   it('does not publish a pass that judged another spec revision', async () => {
-    shape();
+    w.shape();
     w.cao.queue(implementer(), reviewer('pass', { spec_revision: 'a'.repeat(40) }));
     await w.poll();
     assert.deepEqual(w.prs(), []);

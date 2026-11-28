@@ -2,14 +2,6 @@
 // Retargets PRs stacked on the merged branch to that PR's own base, removes the worktree, closes the Herdr workspace and resolves the Inbox thread.
 // Each cleanup step is remembered in `task.cleanup`, so a step that fails (Herdr or the Inbox unreachable) is retried on the next poll without repeating the others.
 import { existsSync } from 'node:fs';
-import { envWithoutToken } from './config.js';
-import { run } from './git.js';
-
-/** The Inbox's `resolve_message` accepts any message id of the thread, or its thread id. The Inbox bridge records the id on `task.inboxThreadId`. */
-function resolveThread(ctx, threadId) {
-  const [cmd, ...args] = ctx.config.inboxCommand.trim().split(/\s+/);
-  run(cmd, [...args, 'inbox', 'call', 'resolve_message', '-'], { cwd: ctx.config.repo, env: envWithoutToken(), input: JSON.stringify({ message_id: threadId }) });
-}
 
 function removeWorktree(ctx, task) {
   if (task.workspaceId) {
@@ -36,7 +28,7 @@ const steps = (ctx, task) => [
   ['retargeted', () => ctx.publisher.retargetPRs({ from: task.branch, to: task.mergedInto })],
   ['worktree', () => removeWorktree(ctx, task)],
   ['workspace', () => closeWorkspace(ctx, task)],
-  ['thread', () => task.inboxThreadId && resolveThread(ctx, task.inboxThreadId)],
+  ['thread', () => task.inboxThreadId && ctx.inbox.call('resolve_message', { message_id: task.inboxThreadId })],
 ];
 
 /** Run the cleanup steps still pending for a merged Task. */

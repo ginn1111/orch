@@ -17,7 +17,9 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | `stacker.js` | Stacker | Task with no dependencies; #5: one dependency (WAITING, base = reviewed head, PR base) | #6, #9 |
 | `merge.js` | | #5: a merged task PR retargets stacked PRs, removes its worktree, closes its workspace, resolves its Inbox thread | |
 | `cao.js` | CAO launcher | `advanceStep`: submit, poll by job id, retry | #4, #7 (Scribe) |
-| `verdict.js` | Verdict handler | verdict block, `pass` publishes | #4 loop back, Blocked Run |
+| `verdict.js` | Verdict handler | verdict block, `pass` publishes | #4 `decide`: publish, loop back (`max_review_loops`, then `loops_exhausted`), Blocked Run |
+| `inbox.js` | Inbox bridge | #4: `createInbox` → `call(action, payload)` through the Inbox command, `postBlockedRun` (thread `ginflow/{slug}/{task_id}`, idempotency key, patch in the body); `InboxUnreachable`/`InboxRefused` | #6, #7, #9 `read_thread`, `resolve_message` |
+| `blocked-run.js` | Blocked Run | #4: `startBlockedRun` records, `postBlockedRun` retries each poll until the Inbox has it, then `NEED_DECISION` + Herdr notification | #6, #9 start Blocked Runs of their own |
 | `publisher.js` | Publisher | push, task PR, `ready_to_merge` | #5, #6, #8, #9 |
 | `status.js` | State provider | EXECUTING, REVIEWING, READY_TO_MERGE, NEED_DECISION | #5, #7, #8 |
 | `herdr.js` | Herdr adapter | worktree workspace, status token and label, notification | |
@@ -25,8 +27,8 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 
 Parent Branch drift (#10) lives in `drift.js`: fed to the Reviewer prompt and copied from the verdict into the PR body `{{drift}}` section.
 
-Inbox bridge (#4) and manual overrides (#9) are not present yet: add `inbox.js` next to `cao.js` and wire it in `poll.js`.
+Manual overrides (#9) are not present yet. A Blocked Run keeps `task.inboxThreadId`, `task.blocked` (`kind`, `commit`, `messageId`, `cursor`) and phase `blocked`; the review loop keeps `task.loop` and `task.defects`.
 
 ## Test seam (`testkit/`)
 
-`createWorld()` builds a temp repo with a bare `origin`, fake `gh`/`herdr`/`plannotator` first on `PATH`, and a fake CAO HTTP server (`fake-cao.js`). `world.poll()` runs the watcher once as a real process. Script outcomes with `world.cao.queue(...)` (use `implementer()` and `reviewer(verdict)` from `world.js` to play workers), `world.script('plannotator.json', ...)`, and `world.script('herdr-failures.json', [...])`. Read results with `world.branches()`, `originRefs()`, `worktrees()`, `workspaces()`, `prs()`, `inboxCalls()`, `ghCalls()`, `cao.requests`. The world strips every ambient `HERDR_*`, `GH_*`, `GITHUB_*` variable so tests never reach real tools.
+`createWorld()` builds a temp repo with a bare `origin`, fake `gh`/`herdr`/`plannotator` first on `PATH`, and a fake CAO HTTP server (`fake-cao.js`). `world.poll()` runs the watcher once as a real process. Script outcomes with `world.cao.queue(...)` (use `implementer()` and `reviewer(verdict)` from `world.js` to play workers), `world.script('plannotator.json', ...)`, and `world.script('herdr-failures.json', [...])`. The fake `plannotator` keeps sent messages by idempotency key (`world.inboxMessages()`); script `{ unreachable: true }`, `{ dropAfterLanding: true }` or `{ refused: true }` in `plannotator.json`. Read results with `world.branches()`, `originRefs()`, `worktrees()`, `workspaces()`, `prs()`, `inboxCalls()`, `ghCalls()`, `cao.requests`. The world strips every ambient `HERDR_*`, `GH_*`, `GITHUB_*` variable so tests never reach real tools.

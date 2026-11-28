@@ -1,5 +1,4 @@
-// Verdict handler: the Review Verdict block, and what the plugin does with it.
-// Ticket #2 implements `publish` and records every other outcome as `hold`; #4 adds loop back and Blocked Run here.
+// Verdict handler: the Review Verdict block, and what the plugin does with it: publish, loop back to the Implementer, or a Blocked Run.
 
 export const VERDICT_OPEN = '<<<GINFLOW_VERDICT';
 export const VERDICT_CLOSE = 'GINFLOW_VERDICT>>>';
@@ -14,6 +13,7 @@ ${VERDICT_OPEN}
 ${VERDICT_CLOSE}
 
 Set "commit" to the output of \`git rev-parse HEAD\` in your working directory and copy "spec_revision" as shown. A verdict for another commit or spec revision is discarded.
+"defects" is a list of strings, one per defect. "decision_boundaries" is a list of {"question": "...", "choices": ["..."]}, one per Decision Boundary of the spec that the work hit and a human must decide (a plain string is a question with no choices). A reply with no valid block counts as \`defects\`.
 `;
 
 /** The last well-formed verdict block in a reply, or null. A reply with no parseable block counts as `defects`. */
@@ -32,11 +32,29 @@ export function parseVerdict(reply) {
   return null;
 }
 
-/** `publish` only for a `pass` that judged exactly this commit under exactly this spec revision. */
-export function decide(verdict, { commit, specRevision }) {
-  if (!verdict) return { action: 'hold', reason: 'no parseable Review Verdict (counts as defects)' };
-  if (verdict.commit !== commit || verdict.spec_revision !== specRevision) {
-    return { action: 'hold', reason: 'stale Review Verdict: judged another commit or spec revision (counts as defects)' };
+const asText = (item) => (typeof item === 'string' ? item : (item?.description ?? item?.text ?? item?.question ?? JSON.stringify(item)));
+const asList = (items) => (Array.isArray(items) ? items.map(asText).filter((t) => t.trim() !== '') : []);
+const asQuestion = (item) => ({ prompt: asText(item), choices: Array.isArray(item?.choices) ? item.choices.map(asText) : [] });
+
+/**
+ * What to do with a Reviewer's reply for `commit` under `specRevision`, on review number `loop` of at most `maxLoops`:
+ * - `{ action: 'publish' }`: a `pass` that judged exactly this commit and spec revision;
+ * - `{ action: 'loop_back', defects }`: `defects`, a reply with no parseable block, or a verdict for another commit or spec revision;
+ *   `defects` on the last allowed review is `loops_exhausted` instead;
+ * - `{ action: 'block', kind: 'escalate' | 'loops_exhausted', findings, questions }`: a Blocked Run.
+ */
+export function decide(verdict, { commit, specRevision, loop, maxLoops }) {
+  const current = verdict && verdict.commit === commit && verdict.spec_revision === specRevision;
+  if (current && verdict.verdict === 'pass') return { action: 'publish' };
+  if (current && verdict.verdict === 'escalate') {
+    return { action: 'block', kind: 'escalate', findings: asList(verdict.defects), questions: (verdict.decision_boundaries ?? []).map(asQuestion) };
   }
-  return verdict.verdict === 'pass' ? { action: 'publish' } : { action: 'hold', reason: `verdict ${verdict.verdict}` };
+  let defects;
+  if (!verdict) defects = ['The Reviewer replied with no parseable Review Verdict.'];
+  else if (!current) defects = ['The Reviewer judged another commit or spec revision than the current one.'];
+  else defects = asList(verdict.defects);
+  if (current && verdict.verdict === 'loops_exhausted') return { action: 'block', kind: 'loops_exhausted', findings: defects, questions: [] };
+  if (defects.length === 0) defects = ['The Reviewer reported defects without listing any.'];
+  if (loop >= maxLoops) return { action: 'block', kind: 'loops_exhausted', findings: defects, questions: [] };
+  return { action: 'loop_back', defects };
 }
