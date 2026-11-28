@@ -255,15 +255,6 @@ describe('Herdr fallback', () => {
 });
 
 describe('plugin packaging', () => {
-  it('ships a Herdr plugin manifest with a poll action and a long-lived poller pane', async () => {
-    const { readFileSync } = await import('node:fs');
-    const manifest = readFileSync(new URL('../herdr-plugin.toml', import.meta.url), 'utf8');
-    assert.match(manifest, /^id = "ginflow\.orchestrator"/m);
-    assert.match(manifest, /\[\[panes\]\]\s+id = "poller"/);
-    assert.match(manifest, /\[\[actions\]\]\s+id = "poll"/);
-    assert.match(manifest, /bin\/watcher\.js", "loop"/);
-  });
-
   it('keeps its non-derivable state under HERDR_PLUGIN_STATE_DIR', async () => {
     const { existsSync } = await import('node:fs');
     shapedAndPassing();

@@ -3,7 +3,7 @@
 // Exit 0 = ok (one JSON value on stdout), 1 = refused or Inbox off, anything else (SSH's 255, a timeout, no such command) = unreachable.
 // Callers treat every InboxError the same way: change no Task state for that call and retry on the next poll.
 //
-// API for other tickets: `createInbox(config, env)` gives `{ call(action, payload), postBlockedRun(request) }`;
+// `createInbox(config, env)` gives `{ call(action, payload), postBlockedRun(request) }`;
 // `call` is the generic action (`read_thread`, `resolve_message`, ...) and returns the parsed JSON reply.
 import { spawnSync } from 'node:child_process';
 
@@ -13,8 +13,22 @@ export class InboxRefused extends InboxError {}
 
 const CALL_TIMEOUT_MS = 60_000;
 
-/** The three choices offered by a Blocked Run that has no Decision Boundary question. Later tickets match answers against these labels. */
+/** The three choices offered by a Blocked Run that has no Decision Boundary question. Answers are matched against these labels. */
 export const CHOICES = { narrow: 'Narrow the spec', manual: 'Fix it manually', abandon: 'Abandon' };
+
+/**
+ * A question's state as the Inbox words it, normalised to `open`, `picked_unsent` ("picked, not sent"), `sent`, `closed` or `other`.
+ * The one place that decides what counts as an answer: only `sent` is one. The plugin and the integration check both use it.
+ */
+export function questionState(raw) {
+  const text = String(raw).trim().toLowerCase();
+  if (/picked/.test(text) && /not sent|unsent/.test(text)) return 'picked_unsent';
+  if (text === 'picked') return 'picked_unsent';
+  if (/^(sent|answered)/.test(text)) return 'sent';
+  if (/^open/.test(text)) return 'open';
+  if (/^(closed|replaced|skipped)/.test(text)) return 'closed';
+  return 'other';
+}
 
 export const threadName = (slug, taskId) => `ginflow/${slug}/${taskId}`;
 
@@ -97,13 +111,13 @@ export function createInbox(config, env) {
     /**
      * Post one Blocked Run to its Task's thread `ginflow/{slug}/{task_id}`. Safe to repeat: the idempotency key is
      * (spec revision, task ID, commit), so a send that landed before its connection dropped is not posted twice.
-     * @returns {{ threadId: string, messageId: string, cursor: string | undefined }}
+     * @returns {{ threadId: string, messageId: string }}
      */
     postBlockedRun({ slug, taskId, specRevision, commit, ...message }) { // `commit` only builds the idempotency key; the patch comes in `message.patch`
       const { subject, body } = renderBlockedRun({ slug, taskId, ...message });
       const reply = inbox.call('send_message', { thread: threadName(slug, taskId), subject, body, idempotency_key: idempotencyKey({ specRevision, taskId, commit }) });
       if (!reply?.message_id || !reply?.thread_id) throw new InboxRefused('Inbox send_message did not return a message and thread id');
-      return { threadId: reply.thread_id, messageId: reply.message_id, cursor: reply.cursor };
+      return { threadId: reply.thread_id, messageId: reply.message_id };
     },
   };
   return inbox;

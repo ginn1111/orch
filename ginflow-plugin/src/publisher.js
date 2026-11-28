@@ -1,5 +1,5 @@
-// Publisher: pushes reviewed work and opens or updates task PRs. The only GitHub caller; it never merges or approves.
-// Ticket #2: open/update a task PR into the Parent Branch labelled `ready_to_merge`. #5 retargets stacked PRs, #6 `Merge after:`, #8 the Parent PR (draft, then ready), #9 clears the label.
+// Publisher: pushes reviewed work and opens or updates task PRs (labelled `ready_to_merge`), retargets stacked PRs, and opens and readies the
+// Parent PR. The only GitHub caller; it never merges or approves.
 import { run } from './git.js';
 
 export const READY_LABEL = 'ready_to_merge';
@@ -10,10 +10,10 @@ export const renderTemplate = (template, values) => template.replace(/\{\{(\w+)\
 export function createPublisher(config, g, ghEnv) {
   const gh = (args, input) => run('gh', args, { cwd: config.repo, env: ghEnv, input });
   return {
-    /** Push the Task branch; push the Parent Branch only when origin lacks it, so the PR has a base to target. */
-    pushForPR({ branch, parentBranch }) {
+    /** Push the reviewed `commit` as the Task branch, never the branch tip (it may have moved during the review); push the Parent Branch only when origin lacks it, so the PR has a base to target. */
+    pushForPR({ branch, commit, parentBranch }) {
       if (g.git('ls-remote', '--heads', 'origin', parentBranch) === '') g.push(parentBranch);
-      g.push(branch);
+      g.push(`${commit}:refs/heads/${branch}`);
     },
     /**
      * Bring origin's Parent Branch up to date for the Parent PR: push the local branch when origin lacks it or is strictly behind it, never

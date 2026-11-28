@@ -1,8 +1,10 @@
 // Stacker: creates a Task's branch and worktree at its base and opens it as a Herdr workspace.
-// Ticket #2 handles a Task with no dependencies (base = shaped commit). #5 adds one dependency (base = its reviewed head), #6 several (base = the merge of their reviewed heads), and #9 the re-reviewed merge.
+// A Task with no dependencies starts at the shaped commit, one with a dependency at its reviewed head, one with several at the merge of their
+// reviewed heads; a re-reviewed dependency's head is merged into the dependent's branch.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { closeWorkspace } from './cleanup.js';
 import { envWithoutToken } from './config.js';
 
 export const taskKey = (slug, taskId) => `${slug}/${taskId}`;
@@ -66,7 +68,7 @@ export function mergeDependencies(ctx, { path, branch, dependencies }) {
   return { base: git('rev-parse', 'HEAD') };
 }
 
-/** A Task has passed review once it is published, and stays reviewed after a human merges it. One held behind a dependency being changed (#9) has not: its head is about to be replaced. */
+/** A Task has passed review once it is published, and stays reviewed after a human merges it. One held behind a dependency being changed  has not: its head is about to be replaced. */
 export const hasPassedReview = (task) => (task?.phase === 'published' && !task.held) || task?.phase === 'merged';
 
 /** The branch a merged Task's PR landed in, followed through earlier merges of Tasks that were themselves stacked. */
@@ -90,10 +92,8 @@ export function openWaitingWorkspace(ctx, { slug, taskId }) {
 
 /** Close the waiting workspace once the Task gets its worktree workspace. */
 export function closeWaitingWorkspace(ctx, task) {
-  if (!task.workspaceId) return;
   try {
-    ctx.herdr.closeWorkspace(task.workspaceId);
-    task.workspaceId = null;
+    closeWorkspace(ctx, task);
   } catch (error) {
     ctx.log(`herdr could not close the waiting workspace of ${taskKey(task.slug, task.taskId)}: ${error.message}`);
   }
@@ -124,7 +124,7 @@ function combineReviewedHeads(ctx, dependencies) {
 }
 
 /**
- * #9: a dependency was re-reviewed. In the Task's worktree, `git merge --no-ff` the commit holding every dependency's reviewed head into the Task
+ * A dependency was re-reviewed. In the Task's worktree, `git merge --no-ff` the commit holding every dependency's reviewed head into the Task
  * branch (never a rebase: the branch only moves forward, so it never needs a force-push). That commit is the Task's new base, so `{base}...HEAD` still
  * shows only the Task's own changes. A head already contained is not merged again, so a repeat after a crash is safe.
  * `dependencies` is `[{ branch, head }]` in graph order.
@@ -134,7 +134,13 @@ export function mergeReviewedHeads(ctx, { path, branch, dependencies }) {
   const git = (...args) => ctx.g.git('-C', path, ...args);
   if (ctx.g.try('-C', path, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD') !== null) git('merge', '--abort'); // a merge left half done by a crash
   const combined = combineReviewedHeads(ctx, dependencies);
-  if (combined.conflict) return combined;
+  if (combined.conflict) {
+    // A human who resolved the conflict by hand already merged every head into the branch: their merge is the base.
+    const contains = (rev) => dependencies.every((d) => ctx.g.try('-C', path, 'merge-base', '--is-ancestor', d.head, rev) !== null);
+    const own = contains('HEAD') ? (ctx.g.try('-C', path, 'rev-list', '--first-parent', '--reverse', `${dependencies[0].head}..HEAD`) ?? '').split('\n').filter(Boolean) : [];
+    const base = own.find(contains);
+    return base ? { base } : combined;
+  }
   const { target } = combined;
   if (ctx.g.try('-C', path, 'merge-base', '--is-ancestor', target, 'HEAD') === null) {
     try {

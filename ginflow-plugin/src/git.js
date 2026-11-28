@@ -10,6 +10,11 @@ export function run(cmd, args, { cwd, env, input } = {}) {
   return r.stdout.trim();
 }
 
+// Git only reads credentials from a helper, never from GH_TOKEN, so the plugin's own pushes and fetches name one: `gh` answers with the
+// token in `pushEnv` (or the operator's `gh` login when none is set). The empty `credential.helper=` first drops the operator's own helpers,
+// so the bot is the pusher and no other identity is used.
+export const BOT_CREDENTIALS = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
+
 /** Git bound to one repository. `env` must not carry the GitHub token; `pushEnv` may. */
 export function createGit(repo, env, pushEnv = env) {
   const git = (...args) => run('git', args, { cwd: repo, env });
@@ -33,7 +38,7 @@ export function createGit(repo, env, pushEnv = env) {
         return null;
       }
     },
-    fetch: (...refspecs) => run('git', ['fetch', '-q', 'origin', ...refspecs], { cwd: repo, env: pushEnv }),
-    push: (...refs) => run('git', ['push', 'origin', ...refs], { cwd: repo, env: pushEnv }),
+    fetch: (...refspecs) => run('git', [...BOT_CREDENTIALS, 'fetch', '-q', 'origin', ...refspecs], { cwd: repo, env: pushEnv }),
+    push: (...refs) => run('git', [...BOT_CREDENTIALS, 'push', 'origin', ...refs], { cwd: repo, env: pushEnv }),
   };
 }

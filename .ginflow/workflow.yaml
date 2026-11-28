@@ -12,5 +12,3 @@ roles:
     provider: claude_code
 max_review_loops: 3
 step_timeout_seconds: 3600
-labels:
-  ready: ready_to_merge

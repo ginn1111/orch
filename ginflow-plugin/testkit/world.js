@@ -38,7 +38,7 @@ ${(tasks ?? [{ id: 'api', title: 'Token refresh endpoint', acceptance: ['AC-1', 
 /** What `shape()` commits by default: one Task owning every criterion, so a Task never waits on another. Dependencies: pass `specText({ tasks })`. */
 const ONE_TASK_SPEC = specText({ tasks: [{ id: 'api', title: 'Token refresh endpoint', acceptance: ['AC-1', 'AC-2', 'AC-3'] }] });
 
-export async function createWorld(options = {}) {
+export async function createWorld() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ginflow-')));
   const dirs = { origin: join(root, 'origin.git'), repo: join(root, 'repo'), fake: join(root, 'fake'), bin: join(root, 'bin'), state: join(root, 'state') };
   for (const d of [dirs.fake, dirs.bin, dirs.state]) mkdirSync(d, { recursive: true });
@@ -197,7 +197,6 @@ export async function createWorld(options = {}) {
       rmSync(root, { recursive: true, force: true });
     },
   };
-  void options;
   return world;
 }
 

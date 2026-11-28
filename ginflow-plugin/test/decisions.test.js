@@ -23,7 +23,6 @@ const agents = () => w.cao.requests.map((r) => r.agent.replace('ginflow-', ''));
 const state = () => w.workspaces().find((ws) => ws.label.startsWith('auth-refresh/api '))?.tokens.state;
 const reads = () => w.inboxCalls().filter((c) => c.argv[2] === 'read_thread');
 const noQuestionBlocked = () => w.cao.queue(implementer(), reviewer('escalate', { decision_boundaries: [] })); // the three standard choices
-const blockedMessage = () => w.inboxMessages().find((m) => m.thread === 'ginflow/auth-refresh/api');
 
 /** A Scribe that edits the spec on the Task branch (and optionally writes a Follow-up Spec) and commits, like the real one would. */
 const scribe = ({ edit = (text) => `${text}\n## Decisions\n\n- Refresh tokens do not rotate.\n`, followup } = {}) => (request) => {
@@ -49,12 +48,12 @@ async function blockedThenAnswered(choice, { sent = true } = {}) {
 }
 
 describe('reading the thread', () => {
-  it('reads the thread from the Blocked Run cursor and does nothing while the question is open', async () => {
+  it('reads the whole thread and does nothing while the question is open', async () => {
     await blockedThenAnswered(null);
     await w.poll();
 
     assert.equal(reads().length, 1);
-    assert.deepEqual(reads()[0].stdin, { thread_id: 'thr_1', format: 'full', after: 'cur_msg_1' });
+    assert.deepEqual(reads()[0].stdin, { thread_id: 'thr_1', format: 'full' });
     assert.equal(state(), 'NEED_DECISION');
     assert.equal(w.cao.requests.length, 2);
   });

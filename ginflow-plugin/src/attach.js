@@ -5,7 +5,7 @@ import { envWithoutToken } from './config.js';
 import { createHerdr } from './herdr.js';
 import { loadState } from './state.js';
 
-/** The Task an action was invoked for: `slug/task_id` from the arguments, else the one whose workspace is focused. Shared by `block` and `rerun` (#9). */
+/** The Task an action was invoked for: `slug/task_id` from the arguments, else the one whose workspace is focused. Shared by `block` and `rerun`. */
 export function focusedTask(state, env, args) {
   const task = args[0] ? state.tasks[args[0]] : Object.values(state.tasks).find((t) => t.workspaceId && t.workspaceId === env.HERDR_WORKSPACE_ID);
   if (!task) throw new Error(args[0] ? `no Task ${args[0]}` : 'this workspace is not a Ginflow Task; pass slug/task_id');

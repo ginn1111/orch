@@ -2,7 +2,7 @@
 // verdict, response-shape comparison against the unit-test mocks, Inbox question states, and the pass/fail report.
 // Nothing here touches a real tool; the script passes in what it read. Never part of CI: the script itself needs logged-in
 // harnesses, the Inbox turned on, a bot token and model credits.
-import { InboxRefused, InboxUnreachable } from './inbox.js';
+import { InboxRefused, InboxUnreachable, questionState } from './inbox.js';
 
 export const USAGE = `Ginflow integration check: runs the plugin against the real CAO, Plannotator Inbox, Herdr and a sandbox GitHub repository.
 Run it by hand on your own machine. It needs logged-in harnesses, the Inbox turned on, a bot token and model credits; it is never part of CI.
@@ -150,7 +150,7 @@ export function evaluateRules(rules, rulesets) {
 
 // ---- real responses against the unit-test mocks ---------------------------------------------------------------------
 
-/** Sample replies exactly as the unit-test mocks (`testkit/`) return them; a test keeps this table in step with the fakes. */
+/** Sample replies as the unit-test mocks (`testkit/`) return them. A test keeps the two CAO samples equal to the fake CAO; the others are compared only against the real tools by the check. */
 export const MOCK_SAMPLES = {
   'CAO run-step': { terminal_id: 't1', last_message: 'done', status: 'completed', torn_down: true },
   'CAO handoff-results': { job_id: 'a'.repeat(32), state: 'completed', last_message: 'done' },
@@ -211,8 +211,7 @@ export function questionStates(reply) {
     if (Array.isArray(node)) return node.forEach(walk);
     if (!node || typeof node !== 'object') return;
     if (typeof node.state === 'string' && (node.key !== undefined || node.q !== undefined)) {
-      const text = node.state.toLowerCase();
-      const state = /picked/.test(text) && /not sent|unsent/.test(text) ? 'picked_unsent' : /^picked$/.test(text.trim()) ? 'picked_unsent' : /^(sent|answered)/.test(text) ? 'sent' : /^open/.test(text) ? 'open' : /^(closed|replaced|skipped)/.test(text) ? 'closed' : 'other';
+      const state = questionState(node.state);
       found.push({ key: node.key ?? null, state, raw: node.state });
     }
     Object.values(node).forEach(walk);

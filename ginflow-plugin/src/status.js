@@ -1,20 +1,20 @@
 // State provider: a Task's state, shown as its Herdr workspace's status label.
-// Ticket #2 knows four of the spec's states; #4 adds NEED_DECISION from the Inbox, #5 WAITING, #7 RECONCILING, #8 the Parent PR states.
+// The Task states shown as a Herdr workspace's status label, derived from the Task's phase.
 export const PHASE_STATE = {
   implement: 'EXECUTING',
   review: 'REVIEWING',
   published: 'READY_TO_MERGE',
   waiting: 'WAITING',
-  refresh: 'REVIEWING', // #9: merging a re-reviewed dependency head, then reviewed again
+  refresh: 'REVIEWING', // merging a re-reviewed dependency head, then reviewed again
   blocking: 'REVIEWING', // a Blocked Run the Inbox has not taken yet: the state is unchanged until it has
   blocked: 'NEED_DECISION',
-  // #7: a Human Decision is being applied (Scribe running, waiting for the human's manual fix, or abandoning).
+  // a Human Decision is being applied (Scribe running, waiting for the human's manual fix, or abandoning).
   reconciling: 'RECONCILING',
   manual: 'RECONCILING',
   abandoning: 'RECONCILING',
 };
 
-/** A Task held behind a dependency that is being changed (#9) is WAITING, whatever phase it was in. */
+/** A Task held behind a dependency that is being changed is WAITING, whatever phase it was in. */
 export const stateOf = (task) => (task.held ? 'WAITING' : PHASE_STATE[task.phase]);
 
 /** The spec's Parent PR state, once the Parent PR exists. */

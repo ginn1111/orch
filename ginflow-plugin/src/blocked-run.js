@@ -2,7 +2,7 @@
 // Two steps, so an unreachable Inbox changes nothing and a retry never re-runs the review:
 //   `startBlockedRun` records what to say (phase `blocking`, state label unchanged);
 //   `postBlockedRun` sends it on each poll until the Inbox takes it (phase `blocked`, NEED_DECISION, Herdr notification).
-// Used by #4 (escalate, loops_exhausted); #6 starts one for a dependency merge conflict (`dependency_conflict`, `patch: false`); #9 for a blocked published Task the same way.
+// Kinds: escalate, loops_exhausted, dependency_conflict (`patch: false`), scribe_failed (`patch: false`), change_requested (a blocked published Task).
 import { InboxError } from './inbox.js';
 import { taskKey } from './stacker.js';
 
@@ -12,6 +12,7 @@ const SUMMARY = {
   escalate: (task, def) => `Task ${task.taskId} (${def.title}) hit a Decision Boundary of the Shaped Spec during review.`,
   loops_exhausted: (task, def, maxLoops) => `Task ${task.taskId} (${def.title}) still has defects after ${maxLoops} review loops.`,
   dependency_conflict: (task, def) => `Task ${task.taskId} (${def.title}) could not take its dependencies' reviewed work: it conflicts when merged.`,
+  scribe_failed: (task, def) => `The Scribe could not record the Human Decision for Task ${task.taskId} (${def.title}).`,
   change_requested: (task, def) => `A change was requested to the published work of Task ${task.taskId} (${def.title}).`,
 };
 
@@ -57,7 +58,7 @@ export function postBlockedRun(ctx, task) {
     return false;
   }
   task.inboxThreadId = reply.threadId;
-  task.blocked = { kind: block.kind, commit: block.commit, messageId: reply.messageId, cursor: reply.cursor, findings: block.findings };
+  task.blocked = { kind: block.kind, commit: block.commit, messageId: reply.messageId, findings: block.findings };
   delete task.pendingBlock;
   task.phase = 'blocked';
   ctx.save();

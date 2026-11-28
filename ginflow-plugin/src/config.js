@@ -19,7 +19,7 @@ export function loadConfig(env = process.env) {
     repo,
     stateDir: env.HERDR_PLUGIN_STATE_DIR ?? join(repo, '.git', 'ginflow'),
     caoUrl: (env.GINFLOW_CAO_URL ?? file.caoUrl ?? 'http://localhost:9889').replace(/\/$/, ''),
-    // Unset means the local `plannotator`. Used by the Inbox bridge (ticket #4).
+    // Unset means the local `plannotator`. Used by the Inbox bridge.
     inboxCommand: env.GINFLOW_INBOX_COMMAND ?? file.inboxCommand ?? 'plannotator',
     // The branch the Parent PR targets (the spec says `main`).
     defaultBranch: env.GINFLOW_DEFAULT_BRANCH ?? file.defaultBranch ?? 'main',

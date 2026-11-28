@@ -1,28 +1,7 @@
 // Merge watcher: notices a human merged a task PR, keeps the stack valid, and leaves nothing behind.
 // Retargets PRs stacked on the merged branch to that PR's own base, removes the worktree, closes the Herdr workspace and resolves the Inbox thread.
 // Each cleanup step is remembered in `task.cleanup`, so a step that fails (Herdr or the Inbox unreachable) is retried on the next poll without repeating the others.
-import { existsSync } from 'node:fs';
-
-function removeWorktree(ctx, task) {
-  if (task.workspaceId) {
-    try {
-      ctx.herdr.removeWorktree(task.workspaceId);
-    } catch (error) {
-      ctx.log(`herdr could not remove the worktree of ${task.branch}: ${error.message}; using git`);
-    }
-  }
-  if (task.path && existsSync(task.path)) ctx.g.git('worktree', 'remove', task.path); // never forced: uncommitted files in it stay and are logged
-}
-
-export function closeWorkspace(ctx, task) {
-  if (!task.workspaceId) return;
-  try {
-    ctx.herdr.closeWorkspace(task.workspaceId);
-  } catch (error) {
-    if (!/workspace_not_found/.test(error.message)) throw error; // already gone, for example closed together with its worktree
-  }
-  task.workspaceId = null;
-}
+import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
 
 const steps = (ctx, task) => [
   ['retargeted', () => ctx.publisher.retargetPRs({ from: task.branch, to: task.mergedInto })],
@@ -32,19 +11,7 @@ const steps = (ctx, task) => [
 ];
 
 /** Run the cleanup steps still pending for a merged Task. */
-export function cleanUpMerged(ctx, task) {
-  task.cleanup ??= {};
-  for (const [name, step] of steps(ctx, task)) {
-    if (task.cleanup[name]) continue;
-    try {
-      step();
-      task.cleanup[name] = true;
-      ctx.save();
-    } catch (error) {
-      ctx.log(`${task.slug}/${task.taskId}: cleanup after merge, ${name}: ${error.message}; will retry on the next poll`);
-    }
-  }
-}
+export const cleanUpMerged = (ctx, task) => void cleanUp(ctx, task, steps(ctx, task), 'cleanup after merge');
 
 /** For a published Task: has a human merged its PR? If so the Task becomes `merged` and records the branch the PR merged into. */
 export function watchMerge(ctx, task) {

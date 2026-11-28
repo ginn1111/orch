@@ -1,4 +1,4 @@
-// Changing published work (#9).
+// Changing published work.
 //   Requests   the `block` and `rerun` keybinding actions only append a request (`requests.jsonl` in the state dir); the next poll applies it,
 //              so an action never races the poll that owns the state file.
 //   Block      a published Task: `ready_to_merge` off, a question in its Inbox thread. The Task stops being `published`, so every Task stacked on it
@@ -30,7 +30,10 @@ export const RERUNNABLE = new Set(['implement', 'review', 'published', 'refresh'
 export const requestProblem = (action, task) => {
   const key = taskKey(task.slug, task.taskId);
   if (action === 'block') return BLOCKABLE.has(task.phase) ? null : `${key} is ${task.phase}: only a published Task can be blocked`;
-  if (action === 'rerun') return RERUNNABLE.has(task.phase) && task.base ? null : `${key} is ${task.phase}${task.base ? '' : ' with no base yet'}: it cannot be re-run`;
+  if (action === 'rerun') {
+    if (task.step) return `${key} has a ${task.step.role} step running: wait for it to finish, then re-run`; // a second worker would share its worktree
+    return RERUNNABLE.has(task.phase) && task.base ? null : `${key} is ${task.phase}${task.base ? '' : ' with no base yet'}: it cannot be re-run`;
+  }
   return `unknown action ${action}`;
 };
 

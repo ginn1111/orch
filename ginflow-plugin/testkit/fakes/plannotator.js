@@ -5,7 +5,7 @@
 // Sent messages live in $FAKE_DIR/inbox.json, one per idempotency key: sending the same key again returns the first message, as the real Inbox does.
 // Each `:::question` block of a sent message becomes a question { key, q, prompt, choices, state: 'open', answer: null }; a test plays the
 // Decision Maker with `world.answer()` (state `picked` or `sent`). `read_thread` answers as the real one does: `{ thread: { messages,
-// open_questions }, cursor }`, only the messages after `after` when it is given. `resolve_message` marks the thread resolved.
+// open_questions }, cursor }`, with every message of the thread (the plugin sends no `after`). `resolve_message` marks the thread resolved.
 import { readFileSync } from 'node:fs';
 import { argv, readJson, record, writeJson } from './lib.js';
 
@@ -31,7 +31,6 @@ const parseQuestions = (body) =>
     state: 'open',
     answer: null,
   }));
-const seq = (id) => Number(String(id).replace(/\D/g, ''));
 
 if (action === 'send_message' && !script.responses?.send_message) {
   const inbox = readJson('inbox.json', { messages: [], threads: {} });
@@ -48,12 +47,8 @@ if (action === 'send_message' && !script.responses?.send_message) {
 } else if (action === 'read_thread' && !script.responses?.read_thread) {
   const inbox = readJson('inbox.json', { messages: [], threads: {} });
   const messages = inbox.messages.filter((m) => m.thread_id === input.thread_id);
-  const after = input.after ? seq(input.after) : 0;
-  const shown = messages.filter((m) => seq(m.id) > after);
   const waiting = messages.flatMap((m) => m.questions.filter((q) => ['open', 'picked'].includes(q.state)).map((q) => ({ message_id: m.id, ...q, answer: undefined })));
-  // Like the real Inbox, questions of messages before `after` that changed since come back beside the window.
-  const elsewhere = messages.filter((m) => seq(m.id) <= after).flatMap((m) => m.questions.filter((q) => !['open', 'picked'].includes(q.state)).map((q) => ({ message_id: m.id, key: q.key, q: q.q, state: q.state, prompt: q.prompt, answer: q.answer })));
-  reply({ thread: { thread_id: input.thread_id, resolved_at: inbox.resolved?.includes(input.thread_id) ? 'now' : null, message_count: messages.length, open_questions: waiting, messages: shown.map(({ idempotency_key, ...m }) => ({ ...m, author: { kind: 'agent' } })), ...(elsewhere.length ? { questions: elsewhere } : {}) }, cursor: `cur_${messages.at(-1)?.id ?? 'msg_0'}` });
+  reply({ thread: { thread_id: input.thread_id, resolved_at: inbox.resolved?.includes(input.thread_id) ? 'now' : null, message_count: messages.length, open_questions: waiting, messages: messages.map(({ idempotency_key, ...m }) => ({ ...m, author: { kind: 'agent' } })) }, cursor: `cur_${messages.at(-1)?.id ?? 'msg_0'}` });
 } else if (action === 'resolve_message' && !script.responses?.resolve_message) {
   const inbox = readJson('inbox.json', { messages: [], threads: {} });
   const message = inbox.messages.find((m) => m.id === input.message_id);

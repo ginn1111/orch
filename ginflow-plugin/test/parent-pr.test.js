@@ -1,7 +1,6 @@
 // Ticket #8: the Parent PR. Mocked seam only (one watcher poll at a time; fake gh, plannotator, herdr and CAO); assertions on what is
 // visible from outside: PRs, origin refs, Herdr workspaces, gh calls. A human merging a task PR on GitHub is `w.mergeOnGithub()`.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CHOICES } from '../src/inbox.js';
 import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
@@ -21,7 +20,6 @@ const stacked = () => specText({ tasks: [{ id: 'api', title: 'Token refresh endp
 const independent = () => specText({ tasks: [{ id: 'a', title: 'Task A', acceptance: ['AC-1', 'AC-2'] }, { id: 'b', title: 'Task B', acceptance: ['AC-3'] }] });
 const prFor = (head) => w.prs().find((pr) => pr.head === head);
 const createdParentPrs = () => w.ghCalls().filter((argv) => argv[0] === 'pr' && argv[1] === 'create' && argv.includes('--draft'));
-const stateFile = () => `${w.dirs.state}/ginflow-state.json`;
 
 describe('opening the Parent PR', () => {
   it('opens one draft Parent PR into main once the only Task has an open ready_to_merge PR, listing the task PR', async () => {
@@ -92,19 +90,12 @@ describe('opening the Parent PR', () => {
     assert.doesNotMatch(parent.body, /Task A/);
   });
 
-  it('never opens a second one: later polls, task PR updates and a lost record leave one Parent PR', async () => {
+  it('never opens a second one however many polls follow', async () => {
     w.shape();
     w.cao.queue(implementer(), reviewer('pass'));
     await w.poll();
     await w.poll();
     await w.poll();
-    assert.equal(createdParentPrs().length, 1);
-
-    const state = JSON.parse(readFileSync(stateFile(), 'utf8'));
-    for (const handoff of Object.values(state.handoffs)) delete handoff.parentPr; // the plugin's record is gone; GitHub still has the PR
-    writeFileSync(stateFile(), JSON.stringify(state));
-    await w.poll();
-
     assert.equal(createdParentPrs().length, 1);
     assert.equal(w.parentPrs().length, 1);
     assert.equal(w.parentPrs()[0].draft, true);

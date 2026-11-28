@@ -16,7 +16,7 @@ import { acquireLock, loadState, saveState } from './state.js';
 import { cleanUpMerged, watchMerge } from './merge.js';
 import { closeWaitingWorkspace, ensureTaskWorktree, hasPassedReview, mergeDependencies, openWaitingWorkspace, stackedPrBase, taskKey } from './stacker.js';
 import { syncParentPr } from './parent-pr.js';
-import { reportParentPrState, reportTaskState, stateOf } from './status.js';
+import { reportParentPrState, reportTaskState } from './status.js';
 import { criteriaText, readTaskGraph } from './task-graph.js';
 import { decide, parseVerdict, verdictInstructions } from './verdict.js';
 
@@ -41,7 +41,7 @@ export function createContext(config, log = console.log) {
 
 /** Hand off every new shaped commit and start its Tasks that have no dependencies. */
 function handOff(ctx) {
-  for (const found of detectHandoffs(ctx.g, ctx.state)) {
+  for (const found of detectHandoffs(ctx.g, ctx.state, ctx.config)) {
     const text = ctx.g.show(found.commit, found.path);
     const graph = readTaskGraph(text);
     const record = { slug: found.slug, parentBranch: found.parentBranch, commit: found.commit, path: found.path };
@@ -107,6 +107,7 @@ function startTasks(ctx) {
           const merged = mergeDependencies(ctx, { path, branch, dependencies: dependencies.map((d) => ({ branch: d.branch, head: d.reviewedCommit })) });
           if (merged.conflict) {
             record.base = null; // the merge never produced a base
+            record.refreshPending = true; // after the decision the Task still takes every dependency's reviewed head
             ctx.state.tasks[key] = record;
             ctx.log(`${key}: merging ${merged.conflict.branches.join(', ')} conflicts; Blocked Run`);
             startBlockedRun(ctx, record, {
@@ -201,7 +202,7 @@ function publish(ctx, task, commit, verdict) {
   if (task.prNumber) ctx.publisher.removeReadyLabel(task.prNumber); // ready_to_merge is cleared before a replacement head is published
   // One dependency: the PR targets that dependency's branch (or where its PR was merged), so it shows only this Task's changes.
   const prBase = dependsOn.length === 1 ? stackedPrBase(ctx, ctx.state.tasks[taskKey(task.slug, dependsOn[0])]) : handoff.parentBranch;
-  ctx.publisher.pushForPR({ branch: task.branch, parentBranch: prBase });
+  ctx.publisher.pushForPR({ branch: task.branch, commit, parentBranch: prBase });
   let body = renderTemplate(protocol.prBodyTemplate, {
     title: def.title,
     task_id: def.id,
@@ -217,6 +218,7 @@ function publish(ctx, task, commit, verdict) {
   task.prUrl = ctx.publisher.publishTaskPR({ branch: task.branch, base: prBase, title: `[${task.slug}/${def.id}] ${def.title}`, body });
   task.prNumber = Number(task.prUrl.match(/\/pull\/(\d+)/)?.[1]);
   task.reviewedCommit = commit;
+  task.step = null; // kept until here: a publish that failed finds the Reviewer's result again instead of running a new Reviewer
   task.phase = 'published';
   ctx.save();
   ctx.log(`published ${taskKey(task.slug, task.taskId)} at ${commit.slice(0, 8)}: ${task.prUrl}`);
@@ -226,10 +228,10 @@ async function advanceTask(ctx, task) {
   const key = taskKey(task.slug, task.taskId);
   if (task.phase === 'published') watchMerge(ctx, task);
   if (task.phase === 'merged') return cleanUpMerged(ctx, task);
-  if (holdOrRefresh(ctx, task)) return; // #9: stacked on work that is being changed
+  if (holdOrRefresh(ctx, task)) return; // stacked on work that is being changed
   if (task.phase === 'refresh') refreshTask(ctx, task, { specContext });
   task.loop ??= 1; // the current review loop; the Implementer's first run and the first review are loop 1
-  if (DECISION_PHASES.has(task.phase)) await advanceDecision(ctx, task, { scribeRequest }); // a Blocked Run answered by a Decision Maker, or being applied
+  if (DECISION_PHASES.has(task.phase)) await advanceDecision(ctx, task, { scribeRequest, specContext }); // a Blocked Run answered by a Decision Maker, or being applied
   if (task.phase === 'implement') {
     const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task));
     if (r.status === 'completed') {
@@ -242,7 +244,6 @@ async function advanceTask(ctx, task) {
     const commit = ctx.g.revParse(task.branch);
     const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
     if (r.status !== 'completed') return void ctx.log(`${key}: reviewer ${r.status}${r.error ? `: ${r.error}` : ''}`);
-    task.step = null;
     const { specRevision, def, protocol } = specContext(ctx, task);
     const verdict = parseVerdict(r.lastMessage);
     const maxLoops = protocol.workflow.max_review_loops;
@@ -251,6 +252,7 @@ async function advanceTask(ctx, task) {
     else if (decision.action === 'loop_back') {
       ctx.log(`${key}: review loop ${task.loop} found defects; back to the Implementer`);
       task.defects = decision.defects;
+      task.step = null;
       task.loop += 1;
       task.phase = 'implement';
       ctx.save();
@@ -275,7 +277,7 @@ export async function poll(config, log = console.log) {
     handOff(ctx);
     reportRejections(ctx);
     try {
-      applyRequests(ctx, { specContext }); // keybinding actions `block` and `rerun` (#9)
+      applyRequests(ctx, { specContext }); // keybinding actions `block` and `rerun`
     } catch (error) {
       log(`requests: ${error.message}; will retry on the next poll`);
     }
@@ -309,4 +311,3 @@ export async function poll(config, log = console.log) {
   }
 }
 
-export { stateOf };

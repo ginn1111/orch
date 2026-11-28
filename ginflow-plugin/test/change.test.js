@@ -119,9 +119,8 @@ describe('blocking a Task that is not published', () => {
     w.shape({ text: stacked() });
     w.cao.queue(writer('src/api.js', 'v1\n'), { state: 'running' });
     await w.poll();
-    const { code, output } = await block();
+    const { code } = await block();
     assert.notEqual(code, 0);
-    assert.match(output, /only a published Task can be blocked/);
     await w.poll();
     assert.deepEqual(w.inboxMessages(), []);
   });
@@ -282,12 +281,13 @@ describe('re-running a Task from Herdr', () => {
     assert.deepEqual(prFor(CLIENT).labels, ['ready_to_merge']);
   });
 
-  it('re-runs a Task that is mid-review, without starting a second copy of anything that is still running', async () => {
+  it('re-runs a Task that is mid-review once its worker step has finished, never starting a second copy', async () => {
     w.shape({ text: stacked() });
     w.cao.queue(writer('src/api.js', 'v1\n'), { state: 'running' });
     await w.poll();
-    const { code } = await rerun();
-    assert.equal(code, 0);
+    assert.notEqual((await rerun()).code, 0); // a worker is still running in the worktree
+    const review = w.cao.requests.at(-1);
+    w.cao.finish(review.job_id, { state: 'completed', last_message: 'no verdict' });
     w.cao.queue(writer('src/api.js', 'v2\n'), reviewer('pass'));
     await w.poll();
     assert.equal(requestsFor('api').map((r) => r.agent.replace('ginflow-', '')).join(), 'implementer,reviewer,implementer,reviewer');

@@ -9,8 +9,9 @@
 //   abandoning  resolve the thread, remove the worktree, delete the unpublished branch; then `abandoned`, which dependents never leave WAITING for.
 // Every Inbox failure changes nothing and is retried on the next poll.
 import { advanceStep } from './cao.js';
-import { CHOICES, InboxError } from './inbox.js';
-import { closeWorkspace } from './merge.js';
+import { startBlockedRun } from './blocked-run.js';
+import { CHOICES, InboxError, questionState } from './inbox.js';
+import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
 import { taskKey } from './stacker.js';
 import { reportTaskState } from './status.js';
 import { readTaskGraph } from './task-graph.js';
@@ -22,18 +23,18 @@ const norm = (text) => String(text).trim().toLowerCase();
 const answerText = (a) => [(a.selected ?? []).join('; '), a.other, a.text, a.note].filter(Boolean).join(' - ');
 
 /**
- * The answered questions of the Task's Blocked Run message, or null while it must not be acted on. Reads the thread from the cursor the Blocked
- * Run was posted with (the cursor is not advanced, so a question answered later is still reported). The reply lists every question still waiting
- * (`open_questions`: open, or picked but not sent); the message's other questions come with it, either as the message itself or among the
- * questions that changed since the cursor (`thread.questions`). Only a `sent` answer counts: a skipped or closed question is not an answer.
+ * The answered questions of the Task's Blocked Run message, or null while it must not be acted on. The whole thread is read (no `after`
+ * window, so a question answered later is still reported) and the message is found by its id. The reply lists every question still
+ * waiting (`open_questions`: open, or picked but not sent); the message's own questions come with the message (`thread.messages`), or,
+ * in the older reply shape, among `thread.questions`. Only a `sent` answer counts: a skipped or closed question is not an answer.
  */
 function readAnswers(ctx, task) {
-  const { thread } = ctx.inbox.call('read_thread', { thread_id: task.inboxThreadId, format: 'full', ...(task.blocked.cursor ? { after: task.blocked.cursor } : {}) });
+  const { thread } = ctx.inbox.call('read_thread', { thread_id: task.inboxThreadId, format: 'full' });
   const id = task.blocked.messageId;
   if ((thread?.open_questions ?? []).some((q) => q.message_id === id)) return null;
   const message = (thread?.messages ?? []).find((m) => m.id === id);
   const questions = message?.questions ?? (thread?.questions ?? []).filter((q) => q.message_id === id);
-  const sent = questions.filter((q) => q.state === 'sent' && q.answer && !q.answer.skipped);
+  const sent = questions.filter((q) => questionState(q.state) === 'sent' && q.answer && !q.answer.skipped);
   return sent.length > 0 ? sent : null;
 }
 
@@ -91,7 +92,9 @@ function scribeProblem(ctx, task) {
   return null;
 }
 
-async function reconcile(ctx, task, scribeRequest) {
+const MAX_SCRIBE_ATTEMPTS = 3;
+
+async function reconcile(ctx, task, { scribeRequest, specContext }) {
   const key = taskKey(task.slug, task.taskId);
   const r = await advanceStep(ctx, task, 'scribe', () => scribeRequest(ctx, task));
   if (r.status !== 'completed') return void ctx.log(`${key}: scribe ${r.status}${r.error ? `: ${r.error}` : ''}`);
@@ -99,8 +102,26 @@ async function reconcile(ctx, task, scribeRequest) {
   const problem = scribeProblem(ctx, task);
   if (problem) {
     ctx.g.git('-C', task.path, 'reset', '--hard', task.decision.headBefore);
-    ctx.save();
-    return void ctx.log(`${key}: the Scribe's work was dropped (${problem}); it runs again on the next poll`);
+    task.decision.scribeAttempts = (task.decision.scribeAttempts ?? 0) + 1;
+    if (task.decision.scribeAttempts < MAX_SCRIBE_ATTEMPTS) {
+      ctx.save();
+      return void ctx.log(`${key}: the Scribe's work was dropped (${problem}); it runs again on the next poll`);
+    }
+    // The Scribe cannot record the decision: back to a human, as a new Blocked Run at the same commit.
+    const { specRevision, def } = specContext(ctx, task);
+    const { findings } = task.decision;
+    task.blockSeq = (task.blockSeq ?? 0) + 1;
+    delete task.decision;
+    ctx.log(`${key}: the Scribe's work was dropped ${MAX_SCRIBE_ATTEMPTS} times (${problem}); Blocked Run`);
+    return startBlockedRun(ctx, task, {
+      kind: 'scribe_failed',
+      findings: [...findings, `The Scribe could not record the decision after ${MAX_SCRIBE_ATTEMPTS} tries: ${problem}`],
+      questions: [],
+      commit: ctx.g.revParse(task.branch),
+      specRevision,
+      title: def.title,
+      patch: false,
+    });
   }
   if (task.prNumber) {
     try {
@@ -111,11 +132,11 @@ async function reconcile(ctx, task, scribeRequest) {
   }
   // The spec on the Task branch now holds the decision: the Task is built and reviewed against it, from a fresh review loop.
   task.specCommit = ctx.g.revParse(task.branch);
-  task.base ??= task.decision.headBefore; // a dependency conflict never had a base: the Task goes on from the first dependency's head
+  task.base ??= task.decision.headBefore; // a dependency conflict never had a base (its refresh below makes one)
   task.loop = 1;
   task.defects = [];
   task.phase = 'implement';
-  if (task.refreshPending) Object.assign(task, { phase: 'refresh', resume: 'implement' }); // #9: the merge of the dependencies' reviewed heads still has to happen
+  if (task.refreshPending) Object.assign(task, { phase: 'refresh', resume: 'implement' }); // the merge of the dependencies' reviewed heads still has to happen
   delete task.decision;
   ctx.save();
   ctx.log(`${key}: decision recorded in the spec at ${task.specCommit.slice(0, 8)}; restarting at implementation`);
@@ -138,17 +159,6 @@ function watchManualFix(ctx, task) {
   ctx.log(`${taskKey(task.slug, task.taskId)}: manual fix committed at ${head.slice(0, 8)}; Review Gate runs again`);
 }
 
-const removeWorktree = (ctx, task) => {
-  if (task.workspaceId) {
-    try {
-      ctx.herdr.removeWorktree(task.workspaceId);
-    } catch (error) {
-      ctx.log(`herdr could not remove the worktree of ${task.branch}: ${error.message}; using git`);
-    }
-  }
-  if (ctx.g.try('worktree', 'list', '--porcelain')?.split('\n').includes(`worktree ${task.path}`)) ctx.g.git('worktree', 'remove', '--force', task.path); // abandoned: whatever was left in it goes too
-};
-
 const deleteBranch = (ctx, task) => {
   if (task.prUrl) return ctx.log(`${taskKey(task.slug, task.taskId)}: ${task.branch} was published; the branch is left in place`);
   if (ctx.g.try('rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}`) !== null) ctx.g.git('branch', '-D', task.branch);
@@ -156,36 +166,24 @@ const deleteBranch = (ctx, task) => {
 
 const abandonSteps = (ctx, task) => [
   ['thread', () => task.inboxThreadId && ctx.inbox.call('resolve_message', { message_id: task.inboxThreadId })],
-  ['worktree', () => removeWorktree(ctx, task)],
+  ['worktree', () => removeWorktree(ctx, task, { force: true })], // whatever was left in it goes too
   ['workspace', () => closeWorkspace(ctx, task)],
   ['branch', () => deleteBranch(ctx, task)],
 ];
 
 /** Abandon: each step is remembered in `task.cleanup`, so a failed one is retried on the next poll without repeating the others. */
 function abandon(ctx, task) {
-  const key = taskKey(task.slug, task.taskId);
-  task.cleanup ??= {};
-  for (const [name, step] of abandonSteps(ctx, task)) {
-    if (task.cleanup[name]) continue;
-    try {
-      step();
-      task.cleanup[name] = true;
-      ctx.save();
-    } catch (error) {
-      ctx.log(`${key}: abandon, ${name}: ${error.message}; will retry on the next poll`);
-    }
-  }
-  if (Object.keys(task.cleanup).length < 4) return;
+  if (!cleanUp(ctx, task, abandonSteps(ctx, task), 'abandon')) return;
   task.phase = 'abandoned';
   delete task.decision;
   ctx.save();
-  ctx.log(`${key}: abandoned`);
+  ctx.log(`${taskKey(task.slug, task.taskId)}: abandoned`);
 }
 
-/** Advance a Task that is a Blocked Run or applying a Human Decision. `scribeRequest(ctx, task)` builds the Scribe's CAO request. */
-export async function advanceDecision(ctx, task, { scribeRequest }) {
+/** Advance a Task that is a Blocked Run or applying a Human Decision. `scribeRequest(ctx, task)` builds the Scribe's CAO request; `specContext` reads the spec for a Scribe that gave up. */
+export async function advanceDecision(ctx, task, { scribeRequest, specContext }) {
   if (task.phase === 'blocked' && !checkDecision(ctx, task)) return;
-  if (task.phase === 'reconciling') await reconcile(ctx, task, scribeRequest);
+  if (task.phase === 'reconciling') await reconcile(ctx, task, { scribeRequest, specContext });
   else if (task.phase === 'manual') watchManualFix(ctx, task);
   else if (task.phase === 'abandoning') abandon(ctx, task);
 }

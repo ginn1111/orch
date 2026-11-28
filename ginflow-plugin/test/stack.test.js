@@ -1,5 +1,6 @@
 // Ticket #5: a Task stacked on one dependency, and what a human merge leaves behind. Mocked seam only; assertions on external results.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
@@ -24,7 +25,13 @@ const stacked = () =>
   });
 const workspaceOf = (id) => w.workspaces().find((ws) => ws.label.startsWith(`auth-refresh/${id} `));
 const prFor = (head) => w.prs().find((pr) => pr.head === head);
-const stateFile = () => `${w.dirs.state}/ginflow-state.json`;
+const scribe = (request) => {
+  const dir = request.working_directory;
+  writeFileSync(`${dir}/docs/shaped/auth-refresh.md`, `${readFileSync(`${dir}/docs/shaped/auth-refresh.md`, 'utf8')}\n## Decisions\n\n- Narrowed.\n`);
+  execFileSync('git', ['-C', dir, 'add', '-A']);
+  execFileSync('git', ['-C', dir, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'commit', '-q', '-m', 'Record decision']);
+  return { state: 'completed', last_message: 'Recorded.' };
+};
 
 describe('a Task with one dependency waits', () => {
   it('shows WAITING, creates no branch and runs no worker while the dependency is still in review', async () => {
@@ -136,11 +143,17 @@ describe('when a human merges a task PR', () => {
     await w.poll();
     assert.equal(w.prs().length, 2);
   };
-  const seedThread = () => {
-    const state = JSON.parse(readFileSync(stateFile(), 'utf8'));
-    state.tasks['auth-refresh/api'].inboxThreadId = 'thr_api'; // posted earlier by the Inbox bridge when the Task was once blocked
-    writeFileSync(stateFile(), JSON.stringify(state));
+  // The api Task was once a Blocked Run (so it has an Inbox thread), then narrowed and published.
+  const publishedAfterBlock = async () => {
+    w.shape({ text: stacked() });
+    w.cao.queue(implementer('src/refresh.js'), reviewer('escalate', { decision_boundaries: [] }));
+    await w.poll();
+    w.answer('msg_1', ['Narrow the spec']);
+    w.cao.queue(scribe, implementer('src/refresh2.js'), reviewer('pass'), implementer('src/client.js'), reviewer('pass'));
+    await w.poll();
+    assert.equal(w.prs().length, 2);
   };
+  const seedThread = publishedAfterBlock;
 
   it('retargets PRs based on the merged branch to that PR own base', async () => {
     await published();
@@ -165,8 +178,7 @@ describe('when a human merges a task PR', () => {
   });
 
   it('resolves the merged Task Inbox thread, once', async () => {
-    await published();
-    seedThread();
+    await seedThread();
     w.mergePr(prFor(API).number);
 
     await w.poll();
@@ -174,7 +186,7 @@ describe('when a human merges a task PR', () => {
 
     const resolves = w.inboxCalls().filter((c) => c.argv[2] === 'resolve_message');
     assert.equal(resolves.length, 1);
-    assert.deepEqual(resolves[0].stdin, { message_id: 'thr_api' });
+    assert.deepEqual(resolves[0].stdin, { message_id: 'thr_1' });
   });
 
   it('does not touch the Inbox for a Task that never blocked', async () => {
@@ -185,8 +197,7 @@ describe('when a human merges a task PR', () => {
   });
 
   it('retries a cleanup step that failed, without repeating the ones that worked', async () => {
-    await published();
-    seedThread();
+    await seedThread();
     w.mergePr(prFor(API).number);
     w.script('plannotator.json', { unreachable: true });
 

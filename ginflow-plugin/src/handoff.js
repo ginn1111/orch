@@ -25,20 +25,21 @@ export function findShapedCommits(g) {
   return found;
 }
 
-const DEFAULT_NAMES = new Set(['main', 'master']);
-
-/** The branch where the spec was shaped: first-parent history holds the commit; default branches lose ties. */
-function parentBranchOf(g, commit, slug) {
+/** The branch where the spec was shaped: first-parent history holds the commit; the default branch loses ties. */
+function parentBranchOf(g, commit, slug, defaultBranch) {
   const candidates = g
     .lines('branch', '--contains', commit, '--format=%(refname:short)')
     .filter((b) => !b.startsWith(`feat/${slug}/`));
   const own = candidates.filter((b) => g.lines('rev-list', '--first-parent', b).includes(commit));
   const pool = own.length > 0 ? own : candidates;
-  return pool.sort((a, b) => DEFAULT_NAMES.has(a) - DEFAULT_NAMES.has(b) || a.localeCompare(b))[0] ?? null;
+  return pool.sort((a, b) => (a === defaultBranch) - (b === defaultBranch) || a.localeCompare(b))[0] ?? null;
 }
 
-/** New handoffs not yet in `state.handoffs`; the caller records them. */
-export function detectHandoffs(g, state) {
+/**
+ * New handoffs not yet in `state.handoffs`; the caller records them. A spec a human already set to `completed` on its Parent Branch is
+ * never handed off again, whatever the state file or the Task branches say.
+ */
+export function detectHandoffs(g, state, { defaultBranch }) {
   const fresh = [];
   for (const { commit, path } of findShapedCommits(g)) {
     const key = `${commit}:${path}`;
@@ -47,8 +48,8 @@ export function detectHandoffs(g, state) {
     if (typeof slug !== 'string') continue;
     // State is rebuildable: a lost state file must not restart a spec whose Task branches already exist.
     if (g.lines('branch', '--list', `feat/${slug}/*`, '--contains', commit, '--format=%(refname:short)').length > 0) continue;
-    const parentBranch = parentBranchOf(g, commit, slug);
-    if (parentBranch) fresh.push({ key, commit, path, slug, parentBranch });
+    const parentBranch = parentBranchOf(g, commit, slug, defaultBranch);
+    if (parentBranch && statusAt(g, parentBranch, path) !== 'completed') fresh.push({ key, commit, path, slug, parentBranch });
   }
   return fresh;
 }
