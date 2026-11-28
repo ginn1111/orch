@@ -12,15 +12,18 @@ afterEach(async () => {
   await w.close();
 });
 
+// The tracer is the one-Task path: one Task owns every criterion. Stacking on a dependency is covered by stack.test.js.
+const shape = () => w.shape({ text: specText({ tasks: [{ id: 'api', title: 'Token refresh endpoint', acceptance: ['AC-1', 'AC-2', 'AC-3'] }] }) });
+
 const shapedAndPassing = () => {
-  const shaped = w.shape();
+  const shaped = shape();
   w.cao.queue(implementer(), reviewer('pass'));
   return shaped;
 };
 
 describe('handoff', () => {
   it('starts the Task on feat/{slug}/{task_id} at the shaped commit, opened as a Herdr workspace', async () => {
-    const shaped = w.shape();
+    const shaped = shape();
     w.git('checkout', '-q', 'shape/auth-refresh');
     w.commit('shape/auth-refresh', 'notes.md', 'parent drifted\n'); // the Parent Branch moves on after the handoff
     w.cao.queue({ state: 'running' });
@@ -100,7 +103,7 @@ describe('CAO steps', () => {
     assert.match(prompt, /Title: Token refresh endpoint/);
     assert.match(prompt, /AC-1\*\*: A refresh request with a valid token returns a new token/);
     assert.match(prompt, /AC-2\*\*: An expired token is rejected with 401/);
-    assert.doesNotMatch(prompt, /Acceptance criteria:[\s\S]*AC-3[\s\S]*# Shaped Spec/); // another Task's criterion is not in this Task's list
+    assert.match(prompt, /AC-3\*\*: The client refreshes silently/);
     assert.match(prompt, /# Spec: token refresh/); // the spec itself
   });
 
@@ -112,12 +115,12 @@ describe('CAO steps', () => {
     assert.ok(prompt.includes(`# Diff ${shaped}...HEAD`));
     assert.match(prompt, /export const refresh/); // the diff itself
     assert.match(prompt, /AC-1\*\*: A refresh request/);
-    assert.doesNotMatch(prompt, /AC-3/);
+    assert.match(prompt, /AC-3\*\*/);
     assert.match(prompt, /GINFLOW_VERDICT/); // the block format
   });
 
   it('never starts a step that is still running, and reads its result by job id on later polls', async () => {
-    w.shape();
+    shape();
     w.cao.queue({ state: 'running' });
     await w.poll();
     await w.poll();
@@ -135,7 +138,7 @@ describe('CAO steps', () => {
   });
 
   it('retries a failed step on a later poll with a new job id', async () => {
-    w.shape();
+    shape();
     w.cao.queue({ state: 'error', error_message: 'worker crashed' }, implementer(), reviewer('pass'));
     await w.poll();
     assert.equal(w.cao.requests.length, 1);
@@ -184,7 +187,7 @@ describe('publishing', () => {
   });
 
   it('does not publish for a verdict other than pass', async () => {
-    w.shape();
+    shape();
     w.cao.queue(implementer(), reviewer('defects', { defects: ['missing 401 path'] }));
     await w.poll();
     assert.deepEqual(w.prs(), []);
@@ -192,7 +195,7 @@ describe('publishing', () => {
   });
 
   it('does not publish a reply with no parseable verdict', async () => {
-    w.shape();
+    shape();
     w.cao.queue(implementer(), { state: 'completed', last_message: 'LGTM, ship it!' });
     await w.poll();
     assert.deepEqual(w.prs(), []);
@@ -200,7 +203,7 @@ describe('publishing', () => {
   });
 
   it('does not publish a pass that judged another commit', async () => {
-    w.shape();
+    shape();
     w.cao.queue(implementer(), reviewer('pass', { commit: 'f'.repeat(40) }));
     await w.poll();
     assert.deepEqual(w.prs(), []);
@@ -208,7 +211,7 @@ describe('publishing', () => {
   });
 
   it('does not publish a pass that judged another spec revision', async () => {
-    w.shape();
+    shape();
     w.cao.queue(implementer(), reviewer('pass', { spec_revision: 'a'.repeat(40) }));
     await w.poll();
     assert.deepEqual(w.prs(), []);

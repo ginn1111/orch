@@ -2,6 +2,7 @@
 // the state file only holds what cannot be derived. Each Task is isolated: one failure never stops the others.
 import { advanceStep, createCao } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
+import { parentBranchDrift, renderDrift } from './drift.js';
 import { createGit } from './git.js';
 import { detectHandoffs } from './handoff.js';
 import { createHerdr } from './herdr.js';
@@ -47,6 +48,24 @@ function handOff(ctx) {
     ctx.state.handoffs[found.key] = { ...record, specRevision: ctx.g.revParse(`${found.commit}:${found.path}`) };
     ctx.save();
     ctx.log(`handed off ${found.path} at ${found.commit.slice(0, 8)}; Parent Branch ${found.parentBranch}`);
+  }
+}
+
+/** Show each rejection in Herdr until it has been shown: a notification, and a workspace whose status label carries the reason. */
+function reportRejections(ctx) {
+  for (const handoff of Object.values(ctx.state.handoffs)) {
+    if (!handoff.rejected || handoff.reported) continue;
+    const name = handoff.path.replace(/^.*\//, '').replace(/\.md$/, '');
+    try {
+      handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} [REJECTED]` });
+      ctx.herdr.reportState(handoff.workspaceId, 'REJECTED');
+      ctx.herdr.rename(handoff.workspaceId, `${name} [REJECTED: ${handoff.rejected}]`);
+      ctx.herdr.notify(`Spec ${name} rejected`, handoff.rejected);
+      handoff.reported = true;
+    } catch (error) {
+      ctx.log(`could not show the rejection of ${handoff.path} in Herdr: ${error.message}; will retry on the next poll`);
+    }
+    ctx.save();
   }
 }
 
@@ -115,6 +134,7 @@ function reviewerRequest(ctx, task, commit) {
   const { handoff, def, criteria, protocol } = specContext(ctx, task);
   const { agent, provider } = protocol.workflow.roles.reviewer;
   const range = `${task.base}...HEAD`;
+  const drift = parentBranchDrift(ctx.g, { slug: task.slug, parentBranch: handoff.parentBranch, shapedCommit: handoff.commit });
   let diff = ctx.g.git('diff', `${task.base}...${commit}`);
   if (diff.length > MAX_DIFF_CHARS) diff = `${diff.slice(0, MAX_DIFF_CHARS)}\n... diff truncated; run \`git diff ${range}\` for the rest`;
   return {
@@ -122,11 +142,11 @@ function reviewerRequest(ctx, task, commit) {
     provider,
     workingDirectory: task.path,
     timeoutSeconds: protocol.workflow.step_timeout_seconds,
-    prompt: `${protocol.reviewPrompt}\n\n# Review loop\n\n1\n\n# Task acceptance criteria (check only these)\n\nTask ${def.id}: ${def.title}\n${list(criteria)}\n\n# Diff ${range}\n\n\`\`\`diff\n${diff}\n\`\`\`\n${verdictInstructions({ commit, specRevision: handoff.specRevision })}`,
+    prompt: `${protocol.reviewPrompt}\n\n# Review loop\n\n1\n\n# Task acceptance criteria (check only these)\n\nTask ${def.id}: ${def.title}\n${list(criteria)}\n\n# Diff ${range}\n\n\`\`\`diff\n${diff}\n\`\`\`\n\n# Parent Branch drift (commits made directly to ${handoff.parentBranch} since the shaped commit, not task PR merges; list them in "drift" and never fail the Task for them)\n\n${renderDrift(drift)}\n${verdictInstructions({ commit, specRevision: handoff.specRevision })}`,
   };
 }
 
-function publish(ctx, task, commit) {
+function publish(ctx, task, commit, verdict) {
   const { handoff, text, def, criteria, protocol } = specContext(ctx, task);
   const dependsOn = readTaskGraph(text).spec.tasks.find((t) => t.id === task.taskId).dependsOn;
   // One dependency: the PR targets that dependency's branch (or where its PR was merged), so it shows only this Task's changes.
@@ -140,6 +160,7 @@ function publish(ctx, task, commit) {
     commit,
     spec_revision: handoff.specRevision,
     base: task.base,
+    drift: renderDrift(verdict.drift ?? []),
   });
   task.prUrl = ctx.publisher.publishTaskPR({ branch: task.branch, base: prBase, title: `[${task.slug}/${def.id}] ${def.title}`, body });
   task.prNumber = Number(task.prUrl.match(/\/pull\/(\d+)/)?.[1]);
@@ -167,8 +188,9 @@ async function advanceTask(ctx, task) {
     if (r.status !== 'completed') return void ctx.log(`${key}: reviewer ${r.status}${r.error ? `: ${r.error}` : ''}`);
     task.step = null;
     const { handoff } = specContext(ctx, task);
-    const decision = decide(parseVerdict(r.lastMessage), { commit, specRevision: handoff.specRevision });
-    if (decision.action === 'publish') publish(ctx, task, commit);
+    const verdict = parseVerdict(r.lastMessage);
+    const decision = decide(verdict, { commit, specRevision: handoff.specRevision });
+    if (decision.action === 'publish') publish(ctx, task, commit, verdict);
     else {
       // Looping back to the Implementer and the Blocked Run belong to ticket #4; until then nothing is published and a human is told.
       task.phase = 'held';
@@ -194,6 +216,7 @@ export async function poll(config, log = console.log) {
   try {
     const ctx = createContext(config, log);
     handOff(ctx);
+    reportRejections(ctx);
     // A Task that starts because its dependency just passed review is advanced in the same poll.
     const advanced = new Set();
     for (;;) {

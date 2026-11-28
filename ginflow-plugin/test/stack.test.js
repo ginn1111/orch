@@ -95,6 +95,14 @@ describe('a Task with one dependency, once the dependency passes review', () => 
     assert.equal(w.originRefs()[CLIENT], w.git('rev-parse', CLIENT));
   });
 
+  it('gives the dependent Implementer only its own criteria', async () => {
+    await w.poll();
+    const { prompt } = w.cao.requests.find((r) => r.agent === 'ginflow-implementer' && r.working_directory.endsWith('/client'));
+    assert.match(prompt, /ID: client/);
+    assert.match(prompt, /AC-3\*\*: The client refreshes silently/);
+    assert.doesNotMatch(prompt, /Acceptance criteria:[\s\S]*AC-1[\s\S]*# Shaped Spec/);
+  });
+
   it('runs nothing twice on later polls', async () => {
     await w.poll();
     assert.equal(w.cao.requests.length, 4);
