@@ -124,6 +124,12 @@ export async function createWorld(options = {}) {
     worktrees: () => git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)).filter((p) => p !== dirs.repo),
     workspaces: () => Object.values(readFake('herdr.json', { workspaces: {} }).workspaces),
     prs: () => readFake('gh.json', { prs: [] }).prs,
+    /** A human merges a task PR on GitHub. */
+    mergePr(number) {
+      const gh = readFake('gh.json', { prs: [] });
+      gh.prs.find((pr) => pr.number === number).state = 'merged';
+      writeFileSync(join(dirs.fake, 'gh.json'), JSON.stringify(gh));
+    },
     inboxCalls: () => world.calls('plannotator'),
     ghCalls: () => world.calls('gh').map((c) => c.argv),
 

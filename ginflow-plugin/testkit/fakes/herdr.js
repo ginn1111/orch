@@ -2,6 +2,7 @@
 // $FAKE_DIR/herdr-failures.json is a list of command prefixes (for example "worktree create") that exit 1.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { argv, parseArgs, readJson, record, writeJson } from './lib.js';
 
 const state = readJson('herdr.json', { workspaces: {}, next: 1 });
@@ -50,6 +51,24 @@ if (area === 'worktree' && action === 'create') {
   if (!existsSync(path)) fail('worktree_not_found', path);
   const { workspace, alreadyOpen } = workspaceFor(path, flags.label?.[0]);
   reply('worktree_opened', { already_open: alreadyOpen, workspace, worktree: { path } });
+} else if (area === 'worktree' && action === 'remove') {
+  const id = flags.workspace?.[0];
+  const workspace = state.workspaces[id];
+  if (!workspace) fail('workspace_not_found', id);
+  git(dirname(workspace.path), 'worktree', 'remove', workspace.path); // like Herdr: git worktree remove, never forced; the workspace closes with it
+  delete state.workspaces[id];
+  writeJson('herdr.json', state);
+  reply('worktree_removed', { workspace_id: id });
+} else if (area === 'workspace' && action === 'create') {
+  const id = `w${state.next++}`;
+  state.workspaces[id] = { path: flags.cwd?.[0], label: flags.label?.[0], tokens: {}, plain: true };
+  writeJson('herdr.json', state);
+  reply('workspace_info', { workspace: { workspace_id: id, label: flags.label?.[0] } });
+} else if (area === 'workspace' && action === 'close') {
+  if (!state.workspaces[positional[0]]) fail('workspace_not_found', positional[0]);
+  delete state.workspaces[positional[0]];
+  writeJson('herdr.json', state);
+  reply('ok', {});
 } else if (area === 'workspace' && action === 'report-metadata') {
   const workspace = state.workspaces[positional[0]];
   if (!workspace) fail('workspace_not_found', positional[0]);

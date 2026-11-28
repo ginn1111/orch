@@ -14,7 +14,8 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | --- | --- | --- | --- |
 | `handoff.js` | Handoff detector | shaped commits, Parent Branch, hand off once | |
 | `task-graph.js` | Task Graph reader | frontmatter shape, branch-safe ids | #3 graph rejections |
-| `stacker.js` | Stacker | Task with no dependencies | #5, #6, #9 |
+| `stacker.js` | Stacker | Task with no dependencies; #5: one dependency (WAITING, base = reviewed head, PR base) | #6, #9 |
+| `merge.js` | | #5: a merged task PR retargets stacked PRs, removes its worktree, closes its workspace, resolves its Inbox thread | |
 | `cao.js` | CAO launcher | `advanceStep`: submit, poll by job id, retry | #4, #7 (Scribe) |
 | `verdict.js` | Verdict handler | verdict block, `pass` publishes | #4 loop back, Blocked Run |
 | `publisher.js` | Publisher | push, task PR, `ready_to_merge` | #5, #6, #8, #9 |
