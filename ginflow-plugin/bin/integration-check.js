@@ -1,0 +1,424 @@
+#!/usr/bin/env node
+// Integration check: run BY HAND on the operator's machine, never in CI. It drives one throwaway one-Task Shaped Spec through the REAL
+// cao-server, a local Plannotator Inbox, Herdr and a sandbox GitHub repository, and prints one PASS/FAIL line per check.
+// It costs model credits (a real Implementer and Reviewer run) and never attempts a merge. `--help` explains everything.
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { fileURLToPath } from 'node:url';
+import { startBlockedRun, postBlockedRun } from '../src/blocked-run.js';
+import { createCao } from '../src/cao.js';
+import { envWithToken, envWithoutToken, loadConfig } from '../src/config.js';
+import { createGit, run } from '../src/git.js';
+import { findShapedCommits } from '../src/handoff.js';
+import { createInbox, threadName } from '../src/inbox.js';
+import { checkPrerequisites, createReporter, describeDiff, diffShapes, evaluateRules, MOCK_SAMPLES, parseArgs, questionStates, threadMessages, USAGE } from '../src/integration-check.js';
+import { createContext, poll } from '../src/poll.js';
+import { READY_LABEL } from '../src/publisher.js';
+import { loadState, saveState } from '../src/state.js';
+import { taskKey } from '../src/stacker.js';
+import { decide, parseVerdict } from '../src/verdict.js';
+import { parseYaml } from '../src/yaml.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(here, '..', '..');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const tryJson = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+};
+
+let args;
+try {
+  args = parseArgs(process.argv.slice(2));
+} catch (error) {
+  console.error(error.message);
+  process.exit(2);
+}
+if (args.help) {
+  console.log(USAGE);
+  process.exit(0);
+}
+
+const base = loadConfig();
+const cfg = { caoUrl: base.caoUrl, botToken: process.env.GINFLOW_GITHUB_TOKEN ?? base.githubToken, botLogin: process.env.GINFLOW_BOT_LOGIN, sandboxRepo: process.env.GINFLOW_SANDBOX_REPO };
+const botEnv = envWithToken({ githubToken: cfg.botToken });
+const ownEnv = envWithoutToken(); // the maintainer's own `gh` login
+
+// ---- prerequisites: nothing is created before they all hold ----------------------------------------------------------
+const inboxProbe = createInbox(base, envWithoutToken());
+const { missing, facts } = await checkPrerequisites(cfg, {
+  fetch: (url) => fetch(url, { signal: AbortSignal.timeout(5000) }),
+  run: (cmd, argv, { token } = {}) => run(cmd === 'herdr' ? base.herdrBin : cmd, argv, { env: token ? botEnv : ownEnv }),
+  inboxCall: (action, payload) => inboxProbe.call(action, payload),
+});
+if (missing.length > 0) {
+  console.error('Prerequisites missing; nothing was started or created:');
+  for (const m of missing) console.error(`  - ${m.name}: ${m.message}`);
+  process.exit(2);
+}
+if (args.prereqsOnly) {
+  console.log(`All prerequisites hold: cao-server at ${cfg.caoUrl}, Herdr running, Inbox on, bot ${facts.botLogin}, you ${facts.maintainerLogin}, sandbox ${cfg.sandboxRepo} (default branch ${facts.defaultBranch}).`);
+  process.exit(0);
+}
+
+// ---- setup -----------------------------------------------------------------------------------------------------------
+const report = createReporter();
+const id = Date.now().toString(36);
+const slug = `ic-${id}`;
+const parentBranch = `ginflow-check/${id}/parent`;
+const taskId = 't1';
+const key = taskKey(slug, taskId);
+const forcedKey = taskKey(slug, 't1-forced');
+const work = mkdtempSync(join(tmpdir(), 'ginflow-check-'));
+const outDir = args.out ?? mkdtempSync(join(tmpdir(), 'ginflow-check-responses-'));
+const clone = join(work, 'sandbox');
+const stateDir = join(work, 'state');
+const stateDirForced = join(work, 'state-forced');
+mkdirSync(outDir, { recursive: true });
+
+const made = { threads: new Set(), prs: [], workspaceId: null };
+const responses = []; // { name, mock, real }
+let saved = 0;
+const save = (name, real, mock) => {
+  writeFileSync(join(outDir, `${String(++saved).padStart(2, '0')}-${name.replace(/\W+/g, '-')}.json`), JSON.stringify(real, null, 2));
+  responses.push({ name, mock, real });
+};
+
+const gh = (argv, input) => run('gh', argv, { cwd: clone, env: botEnv, input });
+const git = (...a) => run('git', a, { cwd: clone, env: ownEnv });
+const gitBot = (...a) => run('git', a, { cwd: clone, env: botEnv });
+
+async function check(name, fn) {
+  try {
+    const out = await fn();
+    if (out?.skip) report.skip(name, out.skip);
+    else report.pass(name, out);
+    return true;
+  } catch (error) {
+    report.fail(name, String(error.message ?? error).split('\n')[0]);
+    return false;
+  }
+}
+const ensure = (condition, message) => {
+  if (!condition) throw new Error(message);
+};
+
+// CAO traffic of in-process polls: every request and response, so the real shapes can be saved and compared.
+const caoCalls = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, init) => {
+  const rec = String(url).startsWith(cfg.caoUrl) ? { method: init?.method ?? 'GET', url: String(url), body: init?.body ? tryJson(init.body) : undefined } : null;
+  if (rec) caoCalls.push(rec); // recorded before the answer: a run-step POST is abandoned after the grace period and never answers
+  const res = await realFetch(url, init);
+  if (rec) {
+    rec.status = res.status;
+    res.clone().text().then((t) => (rec.response = tryJson(t)), () => {});
+  }
+  return res;
+};
+
+const configFor = (dir) => ({ ...base, repo: clone, stateDir: dir, githubToken: cfg.botToken, submitGraceMs: 5000 });
+const log = (line) => report.info(line);
+
+async function ask(text) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    await rl.question(`\n>>> ${text}\n    Press Enter when done: `);
+  } finally {
+    rl.close();
+  }
+}
+const interactive = args.prompt && process.stdin.isTTY;
+
+try {
+  console.log(`Integration check ${slug}: sandbox ${cfg.sandboxRepo}, working directory ${work}\n`);
+  gitCloneAndShape();
+  const config = configFor(stateDir);
+  const g = createGit(clone, envWithoutToken(), envWithToken(config));
+  // Old shaped specs in the sandbox's history are not ours: mark them handled so the poll starts only the throwaway Task.
+  const handoffs = {};
+  for (const { commit, path } of findShapedCommits(g).filter((f) => f.path !== `docs/shaped/${slug}.md`)) handoffs[`${commit}:${path}`] = { rejected: 'before the integration check', reported: true, path };
+  saveState(stateDir, { handoffs, tasks: {} });
+  const shapedCommit = git('rev-parse', 'HEAD~1');
+
+  // 1. Herdr: workspace from a specific commit, with its status label.
+  await poll(config, log);
+  let state = loadState(stateDir);
+  let task = state.tasks[key];
+  await check('Herdr opens the Task workspace from a specific commit and shows its status label', async () => {
+    ensure(task, 'the poll did not start the Task (see the log lines above)');
+    ensure(task.workspaceId, 'Herdr gave no workspace: the plugin fell back to a plain git worktree');
+    made.workspaceId = task.workspaceId;
+    ensure(task.base === shapedCommit, `the Task base is ${task.base?.slice(0, 8)}, not the shaped commit ${shapedCommit.slice(0, 8)}`);
+    const tip = git('rev-parse', parentBranch);
+    ensure(tip !== shapedCommit, 'internal: the Parent Branch did not move past the shaped commit');
+    ensure(git('merge-base', task.branch, parentBranch) === shapedCommit, `${task.branch} was not created at the shaped commit ${shapedCommit.slice(0, 8)}`);
+    const real = JSON.parse(run(base.herdrBin, ['workspace', 'get', task.workspaceId], { env: ownEnv })).result;
+    save('Herdr workspace get', real, 'Herdr workspace');
+    const label = real.workspace?.label ?? '';
+    ensure(/\[(EXECUTING|REVIEWING)\]/.test(label), `the workspace label "${label}" shows no status`);
+    return `workspace ${task.workspaceId} "${label}", branch ${task.branch} at ${shapedCommit.slice(0, 8)} while ${parentBranch} is at ${tip.slice(0, 8)}`;
+  });
+
+  // Drive the real Implementer and Reviewer until the Task is published or blocked.
+  const deadline = Date.now() + args.timeoutMinutes * 60_000;
+  while (task && !['published', 'blocking', 'blocked'].includes(task.phase) && Date.now() < deadline) {
+    await sleep(20_000);
+    await poll(config, log);
+    state = loadState(stateDir);
+    task = state.tasks[key];
+  }
+  const steps = caoCalls.filter((c) => c.method === 'POST' && c.url.endsWith('/terminals/run-step') && c.body);
+  const reviewSteps = steps.filter((c) => c.body.prompt.includes('# Review loop'));
+  const implSteps = steps.filter((c) => !c.body.prompt.includes('# Review loop'));
+  const cao = createCao(config);
+  const rawResult = async (jobId) => tryJson(await (await fetch(`${cfg.caoUrl}/handoff-results/${jobId}`)).text());
+
+  // 2. CAO: run-step ran the harness in the worktree; handoff-results returns its reply by job ID.
+  await check('CAO run-step runs the harness in the Task worktree and handoff-results returns its reply', async () => {
+    ensure(implSteps.length > 0, 'no Implementer step reached CAO');
+    const step = implSteps.at(-1);
+    ensure(step.body.working_directory === task.path, `the step ran in ${step.body.working_directory}, not the worktree ${task.path}`);
+    const real = await rawResult(step.body.job_id);
+    save('CAO handoff-results (Implementer)', real, 'CAO handoff-results');
+    if (step.response && step.status === 200) save('CAO run-step (Implementer)', step.response, 'CAO run-step');
+    const r = await cao.result(step.body.job_id);
+    ensure(r.status === 'completed', `handoff-results for ${step.body.job_id} reads as ${r.status}${r.error ? `: ${r.error}` : ''}`);
+    ensure(r.lastMessage.trim() !== '', 'handoff-results returned an empty reply');
+    const commits = git('rev-list', '--count', `${task.base}..${task.branch}`);
+    ensure(Number(commits) >= 1, 'the harness made no commit on the Task branch');
+    return `job ${step.body.job_id}: ${commits} commit(s) on ${task.branch}; reply "${r.lastMessage.trim().slice(0, 60).replace(/\s+/g, ' ')}"`;
+  });
+
+  // 3. A real Review Verdict in the real `last_message`.
+  await check('The plugin finds and parses a Review Verdict in the real last_message', async () => {
+    ensure(reviewSteps.length > 0, 'no Reviewer step reached CAO');
+    const step = reviewSteps.at(-1);
+    const real = await rawResult(step.body.job_id);
+    save('CAO handoff-results (Reviewer)', real, 'CAO handoff-results');
+    const r = await cao.result(step.body.job_id);
+    ensure(r.status === 'completed', `the Reviewer step reads as ${r.status}${r.error ? `: ${r.error}` : ''}`);
+    const verdict = parseVerdict(r.lastMessage);
+    ensure(verdict, 'no well-formed verdict block in the Reviewer reply (the plugin would count it as defects)');
+    const handoff = Object.values(loadState(stateDir).handoffs).find((h) => h.slug === slug);
+    const current = verdict.spec_revision === handoff?.specRevision;
+    return `verdict "${verdict.verdict}" for commit ${verdict.commit.slice(0, 8)}; spec revision ${current ? 'matches' : 'does NOT match'}`;
+  });
+
+  const published = task?.phase === 'published';
+  // 4. A pass opens a task PR in the sandbox with ready_to_merge.
+  await check('A pass pushes the Task branch and opens a task PR in the sandbox with ready_to_merge', async () => {
+    ensure(published, `the Task did not reach a pass: phase ${task?.phase ?? 'none'}${task?.blocked ? ` (${task.blocked.kind})` : ''}${Date.now() >= deadline ? ' after the timeout' : ''}`);
+    const remote = git('ls-remote', '--heads', 'origin', task.branch);
+    ensure(remote !== '', `${task.branch} is not on origin`);
+    const raw = JSON.parse(gh(['pr', 'list', '--head', task.branch, '--state', 'open', '--json', 'number,url,baseRefName,headRefName,isDraft,labels']));
+    save('gh pr list', raw, 'gh pr list');
+    ensure(raw.length === 1, `${raw.length} open PRs for ${task.branch}`);
+    const [pr] = raw;
+    made.prs.push(pr.url);
+    ensure(pr.baseRefName === parentBranch, `the PR targets ${pr.baseRefName}, not ${parentBranch}`);
+    ensure(pr.labels.some((l) => l.name === READY_LABEL), `the PR lacks the ${READY_LABEL} label`);
+    return `${pr.url} into ${pr.baseRefName}, labelled ${READY_LABEL}`;
+  });
+
+  // 5. A forced escalate posts one Inbox message; a re-run does not post twice; a picked-but-unsent answer triggers nothing.
+  const commit = task && ['published', 'blocked', 'blocking'].includes(task.phase) ? git('rev-parse', task.branch) : null;
+  if (!commit) {
+    for (const name of ['A forced escalate posts one Inbox message', 'A re-run does not post the Blocked Run twice', 'A picked-but-unsent answer triggers nothing', 'A sent answer reads as sent']) report.skip(name, 'the Task did not reach review');
+  } else await inboxChecks(config, task, commit);
+
+  // 6. The default branch's active rules, read with the maintainer's own gh login. Never a merge.
+  await check("The sandbox's default branch requires a pull request, one approval, last-push approval and has no bypass actors", () => {
+    const branch = facts.defaultBranch;
+    const rules = JSON.parse(run('gh', ['api', `repos/${cfg.sandboxRepo}/rules/branches/${encodeURIComponent(branch)}`], { env: ownEnv }));
+    save('gh rules/branches', rules);
+    const rulesets = {};
+    for (const rulesetId of new Set(rules.filter((r) => r.type === 'pull_request').map((r) => r.ruleset_id))) {
+      try {
+        rulesets[rulesetId] = JSON.parse(run('gh', ['api', `repos/${cfg.sandboxRepo}/rulesets/${rulesetId}`], { env: ownEnv }));
+        save(`gh rulesets ${rulesetId}`, rulesets[rulesetId]);
+      } catch {
+        // evaluateRules reports it as unreadable
+      }
+    }
+    const { problems, facts: found } = evaluateRules(rules, rulesets);
+    ensure(problems.length === 0, problems.join('; '));
+    return `${branch}: ${found.approvals} approval(s), last-push approval, no bypass actors (read as ${facts.maintainerLogin})`;
+  });
+
+  for (const { name, mock, real } of responses) {
+    if (!mock) continue;
+    for (const d of diffShapes(MOCK_SAMPLES[mock], real)) report.diff(name, describeDiff(d));
+  }
+} catch (error) {
+  report.fail('Integration check', error.stack ?? error.message);
+} finally {
+  globalThis.fetch = realFetch;
+  await cleanup();
+  console.log(`\nReal responses saved in ${outDir}`);
+  process.exitCode = report.summary();
+}
+
+// ---- helpers (function declarations: hoisted above their use) -----------------------------------------------------------
+
+function gitCloneAndShape() {
+  run('gh', ['repo', 'clone', cfg.sandboxRepo, clone], { env: botEnv });
+  git('config', 'credential.helper', '!gh auth git-credential'); // `git push` uses the bot's token through gh
+  git('config', 'user.name', facts.botLogin);
+  git('config', 'user.email', `${facts.botLogin}@users.noreply.github.com`);
+  git('checkout', '-q', '-b', parentBranch, facts.defaultBranch);
+  cpSync(join(repoRoot, '.ginflow'), join(clone, '.ginflow'), { recursive: true });
+  mkdirSync(join(clone, 'docs/shaped'), { recursive: true });
+  writeFileSync(
+    join(clone, `docs/shaped/${slug}.md`),
+    `---\nslug: ${slug}\nstatus: shaped\nfollowup_count: 0\ntasks:\n  - id: ${taskId}\n    title: Add the integration check file\n    acceptance: [AC-1]\n---\n\n# Spec: integration check\n\n## Acceptance criteria\n\n- **AC-1**: The file INTEGRATION_CHECK.md exists at the repository root and contains the line "ginflow integration check". Commit it.\n`,
+  );
+  git('add', '-A');
+  git('commit', '-q', '-m', `Shape: ${slug}`);
+  // The Parent Branch moves on after the handoff, so a workspace made "from a specific commit" is distinguishable from one made from its tip.
+  writeFileSync(join(clone, 'DRIFT.md'), 'the Parent Branch moved after the handoff\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'Parent Branch moves on');
+}
+
+async function inboxChecks(config, task, commit) {
+  const handoff = Object.values(loadState(stateDir).handoffs).find((h) => h.slug === slug);
+  const forcedConfig = configFor(stateDirForced);
+  const forcedTask = { ...task, taskId: 't1-forced', workspaceId: null, phase: 'review', step: null, loop: 1, reportedState: undefined };
+  // A copy of the Task state in its own state dir: the forced Blocked Run never touches the real one.
+  saveState(stateDirForced, { handoffs: loadState(stateDir).handoffs, tasks: { [key]: { ...task, workspaceId: null, phase: 'blocked' }, [forcedKey]: forcedTask } }); // the real Task's copy is inert: a poll here must not touch it
+  const open = () => {
+    const ctx = createContext(forcedConfig, log);
+    const rawSends = [];
+    const call = ctx.inbox.call;
+    ctx.inbox.call = (action, payload) => {
+      const reply = call(action, payload);
+      if (action === 'send_message') rawSends.push(reply);
+      return reply;
+    };
+    return { ctx, rawSends };
+  };
+  const threadReply = (threadId) => inboxProbe.call('read_thread', { thread_id: threadId, format: 'full' });
+  const agentMessages = (reply) => {
+    const messages = threadMessages(reply);
+    if (messages) return messages.filter((m) => m.author?.kind !== 'person').length;
+    const count = reply?.thread?.message_count ?? reply?.message_count;
+    ensure(typeof count === 'number', 'cannot count the thread\'s messages in the read_thread reply (see the saved response)');
+    return count;
+  };
+
+  const first = open();
+  const ctx = first.ctx;
+  const forcedState = ctx.state.tasks[forcedKey];
+  const verdict = { verdict: 'escalate', commit, spec_revision: handoff.specRevision, defects: [], decision_boundaries: [{ question: 'Forced by the integration check: which option should the Task take?', choices: ['Option A', 'Option B'] }] };
+  const decision = decide(verdict, { commit, specRevision: handoff.specRevision, loop: 1, maxLoops: workflowLoops() });
+  startBlockedRun(ctx, forcedState, { ...decision, commit, specRevision: handoff.specRevision, title: 'Add the integration check file', maxLoops: workflowLoops() });
+  const pending = structuredClone(forcedState.pendingBlock);
+  let threadId = null;
+  let firstMessage = null;
+
+  await check('A forced escalate posts one Inbox message', () => {
+    ensure(postBlockedRun(ctx, forcedState), 'the Inbox did not take the Blocked Run (see the log lines above)');
+    ensure(first.rawSends.length === 1, `${first.rawSends.length} send_message calls`);
+    save('Inbox send_message', first.rawSends[0], 'Inbox send_message');
+    threadId = forcedState.inboxThreadId;
+    firstMessage = forcedState.blocked.messageId;
+    made.threads.add(threadId);
+    ensure(forcedState.phase === 'blocked', `the Task is in phase ${forcedState.phase}, not blocked`);
+    const thread = threadReply(threadId);
+    save('Inbox read_thread', thread);
+    ensure(agentMessages(thread) === 1, `the thread holds ${agentMessages(thread)} messages from the plugin, not 1`);
+    return `thread ${threadId} "${threadName(slug, 't1-forced')}", message ${firstMessage}${first.rawSends[0].url ? `, ${first.rawSends[0].url}` : ''}`;
+  });
+
+  await check('A re-run does not post the Blocked Run twice', () => {
+    ensure(threadId, 'there is no first message to re-run');
+    const again = open();
+    const retried = again.ctx.state.tasks[forcedKey];
+    retried.phase = 'blocking'; // as after a poll that crashed before it saw the reply
+    retried.pendingBlock = structuredClone(pending);
+    delete retried.blocked;
+    ensure(postBlockedRun(again.ctx, retried), 'the re-run was not accepted by the Inbox');
+    ensure(retried.blocked.messageId === firstMessage, `the re-run got message ${retried.blocked.messageId}, not ${firstMessage}`);
+    const thread = threadReply(threadId);
+    ensure(agentMessages(thread) === 1, `the thread holds ${agentMessages(thread)} messages after the re-run`);
+    return `same message ${firstMessage}, still 1 message in the thread`;
+  });
+
+  if (!interactive) {
+    report.skip('A picked-but-unsent answer triggers nothing', args.prompt ? 'stdin is not a terminal' : '--no-prompt');
+    report.skip('A sent answer reads as sent', args.prompt ? 'stdin is not a terminal' : '--no-prompt');
+    return;
+  }
+  await ask(`In the Inbox thread ${threadId}${first.rawSends[0]?.url ? ` (${first.rawSends[0].url})` : ''}, PICK a choice for the question but do NOT send the reply.`);
+  await check('A picked-but-unsent answer triggers nothing', async () => {
+    const before = snapshot(forcedKey, threadId);
+    const thread = threadReply(threadId);
+    save('Inbox read_thread (picked, not sent)', thread);
+    const states = questionStates(thread);
+    ensure(states.some((s) => s.state === 'picked_unsent'), `no question reads as "picked, not sent" (states seen: ${states.map((s) => s.raw).join(', ') || 'none'}); did you pick without sending?`);
+    ensure(!states.some((s) => s.state === 'sent'), 'a question already reads as sent');
+    await poll(forcedConfig, log);
+    const after = snapshot(forcedKey, threadId);
+    ensure(JSON.stringify(before) === JSON.stringify(after), `a poll changed something: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
+    return 'a poll left the Task, the thread, origin and the sandbox PRs unchanged';
+  });
+  await ask('Now SEND the reply, so the answer is sent.');
+  await check('A sent answer reads as sent', () => {
+    const thread = threadReply(threadId);
+    save('Inbox read_thread (sent)', thread);
+    const states = questionStates(thread);
+    ensure(states.some((s) => s.state === 'sent'), `no question reads as sent (states seen: ${states.map((s) => s.raw).join(', ') || 'none'})`);
+    return `states: ${states.map((s) => s.raw).join(', ')}`;
+  });
+}
+
+function workflowLoops() {
+  return Number(parseYaml(readFileSync(join(clone, '.ginflow/workflow.yaml'), 'utf8')).max_review_loops ?? 3);
+}
+
+/** What a poll must not change while an answer is picked but unsent. */
+function snapshot(taskKeyName, threadId) {
+  const state = loadState(stateDirForced);
+  const reply = inboxProbe.call('read_thread', { thread_id: threadId, format: 'full' });
+  return {
+    task: state.tasks[taskKeyName],
+    messages: (threadMessages(reply) ?? []).map((m) => m.id),
+    origin: git('ls-remote', '--heads', 'origin'),
+    prs: gh(['pr', 'list', '--state', 'all', '--json', 'number']),
+  };
+}
+
+async function cleanup() {
+  if (args.keep) {
+    console.log(`\n--keep: left in place: ${clone} (branches ${parentBranch}, feat/${slug}/*), Herdr workspace ${made.workspaceId ?? 'none'}, Inbox threads ${[...made.threads].join(', ') || 'none'}, PRs ${made.prs.join(', ') || 'none'}.`);
+    return;
+  }
+  const step = (name, fn) => {
+    try {
+      fn();
+    } catch (error) {
+      report.fail(`cleanup: ${name}`, String(error.message).split('\n')[0]);
+    }
+  };
+  if (!existsSync(clone)) return void rmSync(work, { recursive: true, force: true });
+  for (const url of made.prs) step(`close ${url}`, () => gh(['pr', 'close', url, '--delete-branch']));
+  if (made.workspaceId) step(`close Herdr workspace ${made.workspaceId}`, () => run(base.herdrBin, ['workspace', 'close', made.workspaceId], { env: ownEnv }));
+  step('remove worktrees and local branches', () => {
+    for (const line of git('worktree', 'list', '--porcelain').split('\n')) if (line.startsWith('worktree ') && line.slice(9) !== clone) git('worktree', 'remove', '--force', line.slice(9));
+    for (const branch of git('for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n')) {
+      if (branch.startsWith('feat/') && branch.includes(slug)) git('branch', '-D', branch);
+    }
+  });
+  step('delete the throwaway branches on origin', () => {
+    const remote = git('ls-remote', '--heads', 'origin').split('\n').map((l) => l.split('\t')[1]?.replace('refs/heads/', '')).filter((b) => b && (b === parentBranch || b.startsWith(`feat/${slug}/`)));
+    if (remote.length > 0) gitBot('push', 'origin', '--delete', ...remote);
+  });
+  for (const threadId of made.threads) step(`resolve Inbox thread ${threadId}`, () => inboxProbe.call('resolve_message', { message_id: threadId }));
+  step('remove the working directory', () => rmSync(work, { recursive: true, force: true }));
+}
