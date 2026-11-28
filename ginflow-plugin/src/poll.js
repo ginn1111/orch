@@ -4,6 +4,7 @@ import { advanceStep, createCao } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
 import { parentBranchDrift, renderDrift } from './drift.js';
 import { postBlockedRun, startBlockedRun } from './blocked-run.js';
+import { advanceDecision, DECISION_PHASES } from './decisions.js';
 import { createGit } from './git.js';
 import { detectHandoffs } from './handoff.js';
 import { createHerdr } from './herdr.js';
@@ -129,12 +130,19 @@ function startTasks(ctx) {
   }
 }
 
+/**
+ * The spec a Task is built and reviewed against: the spec file at the Scribe's commit once a Human Decision was recorded, else at the Task's
+ * base (so a Task stacked on a dependency inherits that dependency's Scribe edits), else at the shaped commit. Protocol files always come
+ * from the shaped commit.
+ */
 const specContext = (ctx, task) => {
   const handoff = ctx.state.handoffs[task.handoffKey];
-  const text = ctx.g.show(handoff.commit, handoff.path);
+  const specCommit = task.specCommit ?? task.base ?? handoff.commit;
+  const text = ctx.g.show(specCommit, handoff.path) ?? ctx.g.show(handoff.commit, handoff.path);
   const spec = readTaskGraph(text).spec;
   const def = spec.tasks.find((t) => t.id === task.taskId);
-  return { handoff, text, def, criteria: criteriaText(spec.body, def.acceptance), protocol: loadProtocol(ctx.g, handoff.commit) };
+  const specRevision = ctx.g.revParse(`${ctx.g.show(specCommit, handoff.path) === null ? handoff.commit : specCommit}:${handoff.path}`); // the spec file's blob: what a Review Verdict is tied to
+  return { handoff, text, spec, specRevision, def, criteria: criteriaText(spec.body, def.acceptance), protocol: loadProtocol(ctx.g, handoff.commit) };
 };
 
 const list = (items) => items.map((c) => `- ${c}`).join('\n');
@@ -153,7 +161,7 @@ function implementerRequest(ctx, task) {
 }
 
 function reviewerRequest(ctx, task, commit) {
-  const { handoff, def, criteria, protocol } = specContext(ctx, task);
+  const { handoff, specRevision, def, criteria, protocol } = specContext(ctx, task);
   const { agent, provider } = protocol.workflow.roles.reviewer;
   const range = `${task.base}...HEAD`;
   const drift = parentBranchDrift(ctx.g, { slug: task.slug, parentBranch: handoff.parentBranch, shapedCommit: handoff.commit });
@@ -164,13 +172,30 @@ function reviewerRequest(ctx, task, commit) {
     provider,
     workingDirectory: task.path,
     timeoutSeconds: protocol.workflow.step_timeout_seconds,
-    prompt: `${protocol.reviewPrompt}\n\n# Review loop\n\n${task.loop} of ${protocol.workflow.max_review_loops}\n\n# Task acceptance criteria (check only these)\n\nTask ${def.id}: ${def.title}\n${list(criteria)}\n\n# Diff ${range}\n\n\`\`\`diff\n${diff}\n\`\`\`\n\n# Parent Branch drift (commits made directly to ${handoff.parentBranch} since the shaped commit, not task PR merges; list them in "drift" and never fail the Task for them)\n\n${renderDrift(drift)}\n${verdictInstructions({ commit, specRevision: handoff.specRevision })}`,
+    prompt: `${protocol.reviewPrompt}\n\n# Review loop\n\n${task.loop} of ${protocol.workflow.max_review_loops}\n\n# Task acceptance criteria (check only these)\n\nTask ${def.id}: ${def.title}\n${list(criteria)}\n\n# Diff ${range}\n\n\`\`\`diff\n${diff}\n\`\`\`\n\n# Parent Branch drift (commits made directly to ${handoff.parentBranch} since the shaped commit, not task PR merges; list them in "drift" and never fail the Task for them)\n\n${renderDrift(drift)}\n${verdictInstructions({ commit, specRevision })}`,
+  };
+}
+
+/** The Scribe's CAO request: record the Human Decision in the spec on the Task branch (or defer it to a draft Follow-up Spec). */
+function scribeRequest(ctx, task) {
+  const { handoff, text, spec, def, protocol } = specContext(ctx, task);
+  const role = protocol.workflow.roles.scribe;
+  if (!role?.agent || !role?.provider) throw new Error('.ginflow/workflow.yaml: roles.scribe needs agent and provider');
+  if (protocol.scribePrompt === null) throw new Error('.ginflow/prompts/scribe.md is missing at the shaped commit');
+  const followupPath = `docs/shaped/${task.slug}-followup-${spec.followupCount + 1}.md`;
+  const answers = task.decision.answers.map((a, i) => `## Question ${i + 1}: ${a.prompt}\n\nAnswer: ${a.answer || '(no answer text)'}`).join('\n\n');
+  return {
+    agent: role.agent,
+    provider: role.provider,
+    workingDirectory: task.path,
+    timeoutSeconds: protocol.workflow.step_timeout_seconds,
+    prompt: `${protocol.scribePrompt}\n\n# Your Task\n\nID: ${def.id}\nTitle: ${def.title}\n\n# Human Decision (Inbox thread ${task.inboxThreadId})\n\n${answers}${task.decision.findings?.length ? `\n\n# What the Blocked Run found\n\n${list(task.decision.findings)}` : ''}\n\n# Paths\n\nCurrent spec: ${handoff.path}\nFollow-up Spec, if the decision adds scope: ${followupPath}\n\n# Current spec\n\n${text}`,
   };
 }
 
 function publish(ctx, task, commit, verdict) {
-  const { handoff, text, def, criteria, protocol } = specContext(ctx, task);
-  const dependsOn = readTaskGraph(text).spec.tasks.find((t) => t.id === task.taskId).dependsOn;
+  const { handoff, specRevision, def, criteria, protocol } = specContext(ctx, task);
+  const dependsOn = def.dependsOn;
   // One dependency: the PR targets that dependency's branch (or where its PR was merged), so it shows only this Task's changes.
   const prBase = dependsOn.length === 1 ? stackedPrBase(ctx, ctx.state.tasks[taskKey(task.slug, dependsOn[0])]) : handoff.parentBranch;
   ctx.publisher.pushForPR({ branch: task.branch, parentBranch: prBase });
@@ -180,7 +205,7 @@ function publish(ctx, task, commit, verdict) {
     slug: task.slug,
     acceptance: list(criteria),
     commit,
-    spec_revision: handoff.specRevision,
+    spec_revision: specRevision,
     base: task.base,
     drift: renderDrift(verdict.drift ?? []),
   });
@@ -199,6 +224,7 @@ async function advanceTask(ctx, task) {
   if (task.phase === 'published') watchMerge(ctx, task);
   if (task.phase === 'merged') return cleanUpMerged(ctx, task);
   task.loop ??= 1; // the current review loop; the Implementer's first run and the first review are loop 1
+  if (DECISION_PHASES.has(task.phase)) await advanceDecision(ctx, task, { scribeRequest }); // a Blocked Run answered by a Decision Maker, or being applied
   if (task.phase === 'implement') {
     const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task));
     if (r.status === 'completed') {
@@ -212,10 +238,10 @@ async function advanceTask(ctx, task) {
     const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
     if (r.status !== 'completed') return void ctx.log(`${key}: reviewer ${r.status}${r.error ? `: ${r.error}` : ''}`);
     task.step = null;
-    const { handoff, def, protocol } = specContext(ctx, task);
+    const { specRevision, def, protocol } = specContext(ctx, task);
     const verdict = parseVerdict(r.lastMessage);
     const maxLoops = protocol.workflow.max_review_loops;
-    const decision = decide(verdict, { commit, specRevision: handoff.specRevision, loop: task.loop, maxLoops });
+    const decision = decide(verdict, { commit, specRevision, loop: task.loop, maxLoops });
     if (decision.action === 'publish') publish(ctx, task, commit, verdict);
     else if (decision.action === 'loop_back') {
       ctx.log(`${key}: review loop ${task.loop} found defects; back to the Implementer`);
@@ -226,7 +252,7 @@ async function advanceTask(ctx, task) {
       return advanceTask(ctx, task); // bounded by max_review_loops
     } else {
       ctx.log(`${key}: ${decision.kind}; Blocked Run`);
-      startBlockedRun(ctx, task, { ...decision, commit, specRevision: handoff.specRevision, title: def.title, maxLoops });
+      startBlockedRun(ctx, task, { ...decision, commit, specRevision, title: def.title, maxLoops });
     }
   }
   if (task.phase === 'blocking') postBlockedRun(ctx, task);

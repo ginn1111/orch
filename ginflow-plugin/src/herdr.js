@@ -19,6 +19,8 @@ export function createHerdr(config, env) {
     removeWorktree: (workspaceId) => void call('worktree', 'remove', '--workspace', workspaceId),
     reportState: (workspaceId, state) => void call('workspace', 'report-metadata', workspaceId, '--source', SOURCE, '--token', `state=${state}`),
     notify: (title, body) => void call('notification', 'show', title, '--body', body),
+    /** A new terminal tab in the workspace, started in `path`. */
+    openTerminal: ({ workspaceId, path, label }) => void call('tab', 'create', '--workspace', workspaceId, '--cwd', path, '--label', label, '--focus'),
     rename: (workspaceId, label) => void call('workspace', 'rename', workspaceId, label),
   };
 }

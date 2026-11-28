@@ -14,7 +14,7 @@ function removeWorktree(ctx, task) {
   if (task.path && existsSync(task.path)) ctx.g.git('worktree', 'remove', task.path); // never forced: uncommitted files in it stay and are logged
 }
 
-function closeWorkspace(ctx, task) {
+export function closeWorkspace(ctx, task) {
   if (!task.workspaceId) return;
   try {
     ctx.herdr.closeWorkspace(task.workspaceId);

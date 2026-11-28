@@ -20,5 +20,6 @@ export function loadProtocol(g, commit) {
     if (!r?.agent || !r?.provider) throw new Error(`.ginflow/workflow.yaml: roles.${role} needs agent and provider`);
   }
   if (!Number.isInteger(workflow.max_review_loops) || workflow.max_review_loops < 1) throw new Error('.ginflow/workflow.yaml: max_review_loops must be a positive integer');
-  return { workflow, implementPrompt: text.implement, reviewPrompt: text.review, prBodyTemplate: text.prBody };
+  // The Scribe is only needed once a Human Decision is applied, so a repository without it still runs Tasks that never block.
+  return { workflow, implementPrompt: text.implement, reviewPrompt: text.review, prBodyTemplate: text.prBody, scribePrompt: g.show(commit, '.ginflow/prompts/scribe.md') };
 }

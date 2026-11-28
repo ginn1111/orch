@@ -118,6 +118,19 @@ export async function createWorld(options = {}) {
         child.on('close', (code) => resolve({ code, output }));
       });
     },
+    /** Invoke a plugin action as a real process, as Herdr does from a keybinding: `await world.action('attach', { HERDR_WORKSPACE_ID })`. */
+    action(name, extraEnv = {}) {
+      const ambient = Object.fromEntries(Object.entries(gitEnv).filter(([k]) => !/^(HERDR_|GH_|GITHUB_|GINFLOW_)/.test(k)));
+      const env = { ...ambient, HERDR_BIN_PATH: join(dirs.bin, 'herdr'), PATH: `${dirs.bin}:${process.env.PATH}`, FAKE_DIR: dirs.fake, GINFLOW_REPO: dirs.repo, HERDR_PLUGIN_STATE_DIR: dirs.state, ...extraEnv };
+      return new Promise((resolve, reject) => {
+        const child = spawn('node', [join(pluginRoot, 'bin', `${name}.js`)], { cwd: root, env });
+        let output = '';
+        child.stdout.on('data', (d) => (output += d));
+        child.stderr.on('data', (d) => (output += d));
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, output }));
+      });
+    },
     script: (name, value) => writeFileSync(join(dirs.fake, name), JSON.stringify(value)),
 
     // What is visible from outside.
@@ -138,6 +151,25 @@ export async function createWorld(options = {}) {
     /** Messages the Inbox holds (one per idempotency key). */
     inboxMessages: () => readFake('inbox.json', { messages: [] }).messages,
     ghCalls: () => world.calls('gh').map((c) => c.argv),
+    /** Terminals (Herdr tabs) opened in a worktree: `{ workspace_id, cwd, label }`. */
+    tabs: () => readFake('herdr.json', { tabs: [] }).tabs ?? [],
+    /** Threads the plugin resolved in the Inbox. */
+    resolvedThreads: () => readFake('inbox.json', { resolved: [] }).resolved ?? [],
+    /**
+     * The Decision Maker answers the question(s) of an Inbox message in the window: one entry per question, a choice label,
+     * `{ text }` or `{ skipped: true }`. `sent: false` leaves it picked but not sent (the Send button not pressed).
+     */
+    answer(messageId, answers, { sent = true } = {}) {
+      const inbox = readFake('inbox.json', { messages: [] });
+      const message = inbox.messages.find((m) => m.id === messageId);
+      message.questions.forEach((q, i) => {
+        const a = answers[i];
+        if (a === undefined) return;
+        q.answer = typeof a === 'string' ? { selected: [a] } : a.skipped ? { selected: [], skipped: true } : { selected: [], text: a.text };
+        q.state = sent ? 'sent' : 'picked';
+      });
+      writeFileSync(join(dirs.fake, 'inbox.json'), JSON.stringify(inbox));
+    },
 
     async close() {
       await cao.close();

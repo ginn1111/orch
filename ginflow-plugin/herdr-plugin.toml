@@ -20,3 +20,13 @@ title = "Ginflow: poll now"
 description = "Run one poll of the Ginflow watcher."
 contexts = ["workspace"]
 command = ["node", "bin/watcher.js", "poll"]
+
+# Fix a Task by hand: open a terminal in the worktree of the focused Task workspace (a Blocked Run's *fix it manually*). Bind it to a key:
+#   [[keys.command]] key = "prefix+g" type = "plugin_action" command = "ginflow.orchestrator.attach"
+# After you commit, the next poll runs the Review Gate again.
+[[actions]]
+id = "attach"
+title = "Ginflow: attach a terminal to this Task's worktree"
+description = "Open a terminal in the worktree of the focused Ginflow Task."
+contexts = ["workspace"]
+command = ["node", "bin/attach.js"]

@@ -54,7 +54,7 @@ export function postBlockedRun(ctx, task) {
     return false;
   }
   task.inboxThreadId = reply.threadId;
-  task.blocked = { kind: block.kind, commit: block.commit, messageId: reply.messageId, cursor: reply.cursor };
+  task.blocked = { kind: block.kind, commit: block.commit, messageId: reply.messageId, cursor: reply.cursor, findings: block.findings };
   delete task.pendingBlock;
   task.phase = 'blocked';
   ctx.save();

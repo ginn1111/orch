@@ -16,18 +16,20 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | `task-graph.js` | Task Graph reader | frontmatter shape, branch-safe ids, graph rejections (#3) | #3 graph rejections (done) |
 | `stacker.js` | Stacker | Task with no dependencies; #5: one dependency (WAITING, base = reviewed head, PR base); #6: several (`mergeDependencies`: first reviewed head, then `merge --no-ff` the others; a conflict is aborted and reported) | #9 |
 | `merge.js` | | #5: a merged task PR retargets stacked PRs, removes its worktree, closes its workspace, resolves its Inbox thread | |
-| `cao.js` | CAO launcher | `advanceStep`: submit, poll by job id, retry | #4, #7 (Scribe) |
+| `cao.js` | CAO launcher | `advanceStep`: submit, poll by job id, retry; #7 runs the Scribe through it | |
 | `verdict.js` | Verdict handler | verdict block, `pass` publishes | #4 `decide`: publish, loop back (`max_review_loops`, then `loops_exhausted`), Blocked Run |
 | `inbox.js` | Inbox bridge | #4: `createInbox` → `call(action, payload)` through the Inbox command, `postBlockedRun` (thread `ginflow/{slug}/{task_id}`, idempotency key, patch in the body); `InboxUnreachable`/`InboxRefused` | #7, #9 `read_thread`, `resolve_message` |
+| `decisions.js` | Inbox bridge (reading) | #7: a Blocked Run answered in the Inbox is applied once: Scribe (`reconciling`), fix manually (`manual`), abandon (`abandoning` → `abandoned`) | |
+| `attach.js` | Manual overrides | #7: the `attach` action opens a terminal tab in the focused Task's worktree | #9 re-run, block |
 | `blocked-run.js` | Blocked Run | #4: `startBlockedRun` records, `postBlockedRun` retries each poll until the Inbox has it, then `NEED_DECISION` + Herdr notification | #6: `dependency_conflict` (no patch); #9 starts Blocked Runs of its own |
 | `publisher.js` | Publisher | push, task PR, `ready_to_merge` | #5, #8, #9 |
-| `status.js` | State provider | EXECUTING, REVIEWING, READY_TO_MERGE, NEED_DECISION | #5, #7, #8 |
+| `status.js` | State provider | EXECUTING, REVIEWING, READY_TO_MERGE, NEED_DECISION; #7 RECONCILING | #8 |
 | `herdr.js` | Herdr adapter | worktree workspace, status token and label, notification | |
 | `state.js` | | JSON state file, poll lock | |
 
 Parent Branch drift (#10) lives in `drift.js`: fed to the Reviewer prompt and copied from the verdict into the PR body `{{drift}}` section.
 
-Manual overrides (#9) are not present yet. A Blocked Run keeps `task.inboxThreadId`, `task.blocked` (`kind`, `commit`, `messageId`, `cursor`) and phase `blocked`; the review loop keeps `task.loop` and `task.defects`.
+Re-run and block (#9) are not present yet. A Blocked Run keeps `task.inboxThreadId`, `task.blocked` (`kind`, `commit`, `messageId`, `cursor`, `findings`) and phase `blocked`; the review loop keeps `task.loop` and `task.defects`. Applying a Human Decision (#7) keeps `task.decision` (`choice`, `answers`, `headBefore`) in phase `reconciling` / `manual` / `abandoning`; after the Scribe, `task.specCommit` names the commit whose spec the Task is built and reviewed against (`specContext` in `poll.js`; before that, the spec at the Task's base, so a stacked Task inherits its dependency's Scribe edits). `abandoned` is final: a dependent Task never leaves WAITING.
 
 ## Test seam (`testkit/`)
 

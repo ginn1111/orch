@@ -7,6 +7,10 @@ export const PHASE_STATE = {
   waiting: 'WAITING',
   blocking: 'REVIEWING', // a Blocked Run the Inbox has not taken yet: the state is unchanged until it has
   blocked: 'NEED_DECISION',
+  // #7: a Human Decision is being applied (Scribe running, waiting for the human's manual fix, or abandoning).
+  reconciling: 'RECONCILING',
+  manual: 'RECONCILING',
+  abandoning: 'RECONCILING',
 };
 
 export const stateOf = (task) => PHASE_STATE[task.phase];

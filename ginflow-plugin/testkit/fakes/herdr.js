@@ -84,6 +84,12 @@ if (area === 'worktree' && action === 'create') {
   workspace.label = positional[1];
   writeJson('herdr.json', state);
   reply('workspace_info', { workspace: { workspace_id: positional[0], label: positional[1] } });
+} else if (area === 'tab' && action === 'create') {
+  const workspace = state.workspaces[flags.workspace?.[0]];
+  if (!workspace) fail('workspace_not_found', flags.workspace?.[0]);
+  state.tabs = [...(state.tabs ?? []), { workspace_id: flags.workspace[0], cwd: flags.cwd?.[0], label: flags.label?.[0] }];
+  writeJson('herdr.json', state);
+  reply('tab_info', { tab: { tab_id: `t${state.tabs.length}`, label: flags.label?.[0] } });
 } else if (area === 'notification' && action === 'show') {
   state.notifications = [...(state.notifications ?? []), { title: positional[0], body: flags.body?.[0] }];
   writeJson('herdr.json', state);
