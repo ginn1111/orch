@@ -21,7 +21,7 @@ slug: ${slug}
 status: ${status}
 followup_count: 0
 tasks:
-${(tasks ?? [{ id: 'api', title: 'Token refresh endpoint', acceptance: ['AC-1', 'AC-2'] }])
+${(tasks ?? [{ id: 'api', title: 'Token refresh endpoint', acceptance: ['AC-1', 'AC-2'] }, { id: 'client', title: 'Silent client refresh', dependsOn: ['api'], acceptance: ['AC-3'] }])
   .map((t) => `  - id: ${t.id}\n    title: ${t.title}${t.dependsOn ? `\n    depends_on: [${t.dependsOn.join(', ')}]` : ''}\n    acceptance: [${t.acceptance.join(', ')}]`)
   .join('\n')}
 ---
@@ -123,6 +123,7 @@ export async function createWorld(options = {}) {
     originRefs: () => Object.fromEntries(execFileSync('git', ['-C', dirs.origin, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads'], { encoding: 'utf8', env: gitEnv }).split('\n').filter(Boolean).map((l) => l.split(' '))),
     worktrees: () => git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)).filter((p) => p !== dirs.repo),
     workspaces: () => Object.values(readFake('herdr.json', { workspaces: {} }).workspaces),
+    notifications: () => readFake('herdr.json', { notifications: [] }).notifications ?? [],
     prs: () => readFake('gh.json', { prs: [] }).prs,
     inboxCalls: () => world.calls('plannotator'),
     /** Messages the Inbox holds (one per idempotency key). */

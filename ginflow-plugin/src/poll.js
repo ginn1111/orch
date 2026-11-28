@@ -53,6 +53,24 @@ function handOff(ctx) {
   }
 }
 
+/** Show each rejection in Herdr until it has been shown: a notification, and a workspace whose status label carries the reason. */
+function reportRejections(ctx) {
+  for (const handoff of Object.values(ctx.state.handoffs)) {
+    if (!handoff.rejected || handoff.reported) continue;
+    const name = handoff.path.replace(/^.*\//, '').replace(/\.md$/, '');
+    try {
+      handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} [REJECTED]` });
+      ctx.herdr.reportState(handoff.workspaceId, 'REJECTED');
+      ctx.herdr.rename(handoff.workspaceId, `${name} [REJECTED: ${handoff.rejected}]`);
+      ctx.herdr.notify(`Spec ${name} rejected`, handoff.rejected);
+      handoff.reported = true;
+    } catch (error) {
+      ctx.log(`could not show the rejection of ${handoff.path} in Herdr: ${error.message}; will retry on the next poll`);
+    }
+    ctx.save();
+  }
+}
+
 function startTasks(ctx) {
   for (const handoff of Object.values(ctx.state.handoffs)) {
     if (handoff.rejected) continue;
@@ -177,6 +195,7 @@ export async function poll(config, log = console.log) {
   try {
     const ctx = createContext(config, log);
     handOff(ctx);
+    reportRejections(ctx);
     startTasks(ctx);
     for (const task of Object.values(ctx.state.tasks)) {
       try {

@@ -13,6 +13,7 @@ export function createHerdr(config, env) {
     createWorktree: ({ branch, base, path, label }) =>
       call('worktree', 'create', '--cwd', config.repo, '--branch', branch, '--base', base, '--path', path, '--label', label, '--no-focus').workspace.workspace_id,
     openWorktree: ({ path, label }) => call('worktree', 'open', '--cwd', config.repo, '--path', path, '--label', label, '--no-focus').workspace.workspace_id,
+    createWorkspace: ({ label }) => call('workspace', 'create', '--cwd', config.repo, '--label', label, '--no-focus').workspace.workspace_id,
     reportState: (workspaceId, state) => void call('workspace', 'report-metadata', workspaceId, '--source', SOURCE, '--token', `state=${state}`),
     notify: (title, body) => void call('notification', 'show', title, '--body', body),
     rename: (workspaceId, label) => void call('workspace', 'rename', workspaceId, label),
