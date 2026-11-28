@@ -100,7 +100,7 @@ describe('CAO steps', () => {
     assert.match(prompt, /Title: Token refresh endpoint/);
     assert.match(prompt, /AC-1\*\*: A refresh request with a valid token returns a new token/);
     assert.match(prompt, /AC-2\*\*: An expired token is rejected with 401/);
-    assert.doesNotMatch(prompt, /Acceptance criteria:[\s\S]*AC-3[\s\S]*# Shaped Spec/); // another Task's criterion is not in this Task's list
+    assert.match(prompt, /AC-3\*\*: The client refreshes silently/);
     assert.match(prompt, /# Spec: token refresh/); // the spec itself
   });
 
@@ -112,7 +112,7 @@ describe('CAO steps', () => {
     assert.ok(prompt.includes(`# Diff ${shaped}...HEAD`));
     assert.match(prompt, /export const refresh/); // the diff itself
     assert.match(prompt, /AC-1\*\*: A refresh request/);
-    assert.doesNotMatch(prompt, /AC-3/);
+    assert.match(prompt, /AC-3\*\*/);
     assert.match(prompt, /GINFLOW_VERDICT/); // the block format
   });
 

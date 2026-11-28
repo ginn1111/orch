@@ -11,7 +11,8 @@ import { createInbox } from './inbox.js';
 import { loadProtocol } from './protocol.js';
 import { createPublisher, renderTemplate } from './publisher.js';
 import { acquireLock, loadState, saveState } from './state.js';
-import { ensureTaskWorktree, taskKey } from './stacker.js';
+import { cleanUpMerged, watchMerge } from './merge.js';
+import { closeWaitingWorkspace, ensureTaskWorktree, hasPassedReview, openWaitingWorkspace, stackedPrBase, taskKey } from './stacker.js';
 import { reportTaskState, stateOf } from './status.js';
 import { criteriaText, readTaskGraph } from './task-graph.js';
 import { decide, parseVerdict, verdictInstructions } from './verdict.js';
@@ -71,18 +72,38 @@ function reportRejections(ctx) {
   }
 }
 
+/**
+ * Start every Task that can start. A Task with no dependencies starts at the shaped commit; a Task with one dependency waits (WAITING)
+ * until that dependency has passed review, then starts at its reviewed head. A dependency that is a Blocked Run has not passed review.
+ * Tasks with several dependencies are left to ticket #6.
+ */
 function startTasks(ctx) {
   for (const handoff of Object.values(ctx.state.handoffs)) {
     if (handoff.rejected) continue;
     const graph = readTaskGraph(ctx.g.show(handoff.commit, handoff.path));
     for (const task of graph.spec.tasks) {
       const key = taskKey(handoff.slug, task.id);
-      if (ctx.state.tasks[key] || task.dependsOn.length > 0) continue; // dependent Tasks are started by the Stacker in later tickets
+      const existing = ctx.state.tasks[key];
+      if ((existing && existing.phase !== 'waiting') || task.dependsOn.length > 1) continue;
+      let base = handoff.commit;
+      if (task.dependsOn.length === 1) {
+        const dependency = ctx.state.tasks[taskKey(handoff.slug, task.dependsOn[0])];
+        if (!hasPassedReview(dependency)) {
+          if (!existing) {
+            ctx.state.tasks[key] = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, phase: 'waiting', workspaceId: openWaitingWorkspace(ctx, { slug: handoff.slug, taskId: task.id }) };
+            ctx.save();
+            ctx.log(`${key} waits for ${task.dependsOn[0]} to pass review`);
+          }
+          continue;
+        }
+        base = dependency.reviewedCommit;
+      }
       try {
-        const { workspaceId, path, branch } = ensureTaskWorktree(ctx, { slug: handoff.slug, taskId: task.id, base: handoff.commit, initialState: 'EXECUTING' });
-        ctx.state.tasks[key] = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, base: handoff.commit, branch, path, workspaceId, phase: 'implement', step: null };
+        if (existing) closeWaitingWorkspace(ctx, existing);
+        const { workspaceId, path, branch } = ensureTaskWorktree(ctx, { slug: handoff.slug, taskId: task.id, base, initialState: 'EXECUTING' });
+        ctx.state.tasks[key] = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, base, branch, path, workspaceId, phase: 'implement', step: null };
         ctx.save();
-        ctx.log(`started ${key} at ${handoff.commit.slice(0, 8)}`);
+        ctx.log(`started ${key} at ${base.slice(0, 8)}`);
       } catch (error) {
         ctx.log(`could not start ${key}: ${error.message}`);
       }
@@ -130,8 +151,11 @@ function reviewerRequest(ctx, task, commit) {
 }
 
 function publish(ctx, task, commit, verdict) {
-  const { handoff, def, criteria, protocol } = specContext(ctx, task);
-  ctx.publisher.pushForPR({ branch: task.branch, parentBranch: handoff.parentBranch });
+  const { handoff, text, def, criteria, protocol } = specContext(ctx, task);
+  const dependsOn = readTaskGraph(text).spec.tasks.find((t) => t.id === task.taskId).dependsOn;
+  // One dependency: the PR targets that dependency's branch (or where its PR was merged), so it shows only this Task's changes.
+  const prBase = dependsOn.length === 1 ? stackedPrBase(ctx, ctx.state.tasks[taskKey(task.slug, dependsOn[0])]) : handoff.parentBranch;
+  ctx.publisher.pushForPR({ branch: task.branch, parentBranch: prBase });
   const body = renderTemplate(protocol.prBodyTemplate, {
     title: def.title,
     task_id: def.id,
@@ -142,7 +166,8 @@ function publish(ctx, task, commit, verdict) {
     base: task.base,
     drift: renderDrift(verdict.drift ?? []),
   });
-  task.prUrl = ctx.publisher.publishTaskPR({ branch: task.branch, base: handoff.parentBranch, title: `[${task.slug}/${def.id}] ${def.title}`, body });
+  task.prUrl = ctx.publisher.publishTaskPR({ branch: task.branch, base: prBase, title: `[${task.slug}/${def.id}] ${def.title}`, body });
+  task.prNumber = Number(task.prUrl.match(/\/pull\/(\d+)/)?.[1]);
   task.reviewedCommit = commit;
   task.phase = 'published';
   ctx.save();
@@ -151,6 +176,8 @@ function publish(ctx, task, commit, verdict) {
 
 async function advanceTask(ctx, task) {
   const key = taskKey(task.slug, task.taskId);
+  if (task.phase === 'published') watchMerge(ctx, task);
+  if (task.phase === 'merged') return cleanUpMerged(ctx, task);
   task.loop ??= 1; // the current review loop; the Implementer's first run and the first review are loop 1
   if (task.phase === 'implement') {
     const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task));
@@ -196,15 +223,22 @@ export async function poll(config, log = console.log) {
     const ctx = createContext(config, log);
     handOff(ctx);
     reportRejections(ctx);
-    startTasks(ctx);
-    for (const task of Object.values(ctx.state.tasks)) {
-      try {
-        await advanceTask(ctx, task);
-      } catch (error) {
-        log(`${taskKey(task.slug, task.taskId)}: ${error.message}; will retry on the next poll`);
+    // A Task that starts because its dependency just passed review is advanced in the same poll.
+    const advanced = new Set();
+    for (;;) {
+      startTasks(ctx);
+      const ready = Object.entries(ctx.state.tasks).filter(([key, task]) => !advanced.has(key) && task.phase !== 'waiting');
+      if (ready.length === 0) break;
+      for (const [key, task] of ready) {
+        advanced.add(key);
+        try {
+          await advanceTask(ctx, task);
+        } catch (error) {
+          log(`${key}: ${error.message}; will retry on the next poll`);
+        }
       }
-      reportTaskState(ctx, task);
     }
+    for (const task of Object.values(ctx.state.tasks)) reportTaskState(ctx, task);
     return true;
   } finally {
     unlock();

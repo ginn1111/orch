@@ -13,11 +13,19 @@ const out = (value) => process.stdout.write(typeof value === 'string' ? value + 
 
 if (area === 'pr' && action === 'list') {
   const head = flags.head?.[0];
+  const base = flags.base?.[0];
   out(
     state.prs
-      .filter((pr) => pr.state === 'open' && (!head || pr.head === head))
+      .filter((pr) => pr.state === 'open' && (!head || pr.head === head) && (!base || pr.base === base))
       .map((pr) => ({ number: pr.number, url: pr.url, baseRefName: pr.base, headRefName: pr.head, isDraft: pr.draft, labels: pr.labels.map((name) => ({ name })) })),
   );
+} else if (area === 'pr' && action === 'view') {
+  const pr = state.prs.find((p) => String(p.number) === positional[0]);
+  if (!pr) {
+    process.stderr.write('no such pull request\n');
+    process.exit(1);
+  }
+  out({ number: pr.number, url: pr.url, state: pr.state.toUpperCase(), baseRefName: pr.base, headRefName: pr.head });
 } else if (area === 'pr' && action === 'create') {
   const number = state.next++;
   const pr = {

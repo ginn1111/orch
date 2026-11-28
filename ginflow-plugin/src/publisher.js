@@ -1,5 +1,5 @@
 // Publisher: pushes reviewed work and opens or updates task PRs. The only GitHub caller; it never merges or approves.
-// Ticket #2: open/update a task PR into the Parent Branch labelled `ready_to_merge`. #5 retargets, #6 `Merge after:`, #8 the Parent PR, #9 clears the label.
+// Ticket #2: open/update a task PR into the Parent Branch labelled `ready_to_merge`. #5 retargets stacked PRs, #6 `Merge after:`, #8 the Parent PR, #9 clears the label.
 import { run } from './git.js';
 
 export const READY_LABEL = 'ready_to_merge';
@@ -14,6 +14,14 @@ export function createPublisher(config, g, ghEnv) {
     pushForPR({ branch, parentBranch }) {
       if (g.git('ls-remote', '--heads', 'origin', parentBranch) === '') g.push(parentBranch);
       g.push(branch);
+    },
+    /** A task PR's `{ state: 'OPEN' | 'MERGED' | 'CLOSED', baseRefName }`. */
+    prInfo: (number) => JSON.parse(gh(['pr', 'view', String(number), '--json', 'state,baseRefName'])),
+    /** Retarget every open PR based on branch `from` to branch `to`, after the PR that merged `from` is merged. Returns the PR numbers. */
+    retargetPRs({ from, to }) {
+      const stacked = JSON.parse(gh(['pr', 'list', '--base', from, '--state', 'open', '--json', 'number']) || '[]');
+      for (const { number } of stacked) gh(['pr', 'edit', String(number), '--base', to]);
+      return stacked.map((pr) => pr.number);
     },
     /** Open the task PR, or update the open one for this head. Returns its URL. */
     publishTaskPR({ branch, base, title, body }) {
