@@ -125,6 +125,8 @@ export async function createWorld(options = {}) {
     workspaces: () => Object.values(readFake('herdr.json', { workspaces: {} }).workspaces),
     prs: () => readFake('gh.json', { prs: [] }).prs,
     inboxCalls: () => world.calls('plannotator'),
+    /** Messages the Inbox holds (one per idempotency key). */
+    inboxMessages: () => readFake('inbox.json', { messages: [] }).messages,
     ghCalls: () => world.calls('gh').map((c) => c.argv),
 
     async close() {

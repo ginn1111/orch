@@ -3,9 +3,11 @@
 import { advanceStep, createCao } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
 import { parentBranchDrift, renderDrift } from './drift.js';
+import { postBlockedRun, startBlockedRun } from './blocked-run.js';
 import { createGit } from './git.js';
 import { detectHandoffs } from './handoff.js';
 import { createHerdr } from './herdr.js';
+import { createInbox } from './inbox.js';
 import { loadProtocol } from './protocol.js';
 import { createPublisher, renderTemplate } from './publisher.js';
 import { acquireLock, loadState, saveState } from './state.js';
@@ -28,6 +30,7 @@ export function createContext(config, log = console.log) {
     save: () => saveState(config.stateDir, state),
     herdr: createHerdr(config, safeEnv),
     cao: createCao(config),
+    inbox: createInbox(config, safeEnv),
     publisher: createPublisher(config, g, envWithToken(config)),
   };
 }
@@ -82,12 +85,13 @@ const list = (items) => items.map((c) => `- ${c}`).join('\n');
 function implementerRequest(ctx, task) {
   const { text, def, criteria, protocol } = specContext(ctx, task);
   const { agent, provider } = protocol.workflow.roles.implementer;
+  const defects = task.defects?.length ? `\n\n# Defects found by the Reviewer in review loop ${task.loop - 1} (fix them, and only them, on top of your earlier commits)\n\n${list(task.defects)}` : '';
   return {
     agent,
     provider,
     workingDirectory: task.path,
     timeoutSeconds: protocol.workflow.step_timeout_seconds,
-    prompt: `${protocol.implementPrompt}\n\n# Your Task\n\nID: ${def.id}\nTitle: ${def.title}\n\nAcceptance criteria:\n${list(criteria)}\n\n# Shaped Spec\n\n${text}`,
+    prompt: `${protocol.implementPrompt}\n\n# Your Task\n\nID: ${def.id}\nTitle: ${def.title}\n\nAcceptance criteria:\n${list(criteria)}${defects}\n\n# Shaped Spec\n\n${text}`,
   };
 }
 
@@ -103,7 +107,7 @@ function reviewerRequest(ctx, task, commit) {
     provider,
     workingDirectory: task.path,
     timeoutSeconds: protocol.workflow.step_timeout_seconds,
-    prompt: `${protocol.reviewPrompt}\n\n# Review loop\n\n1\n\n# Task acceptance criteria (check only these)\n\nTask ${def.id}: ${def.title}\n${list(criteria)}\n\n# Diff ${range}\n\n\`\`\`diff\n${diff}\n\`\`\`\n\n# Parent Branch drift (commits made directly to ${handoff.parentBranch} since the shaped commit, not task PR merges; list them in "drift" and never fail the Task for them)\n\n${renderDrift(drift)}\n${verdictInstructions({ commit, specRevision: handoff.specRevision })}`,
+    prompt: `${protocol.reviewPrompt}\n\n# Review loop\n\n${task.loop} of ${protocol.workflow.max_review_loops}\n\n# Task acceptance criteria (check only these)\n\nTask ${def.id}: ${def.title}\n${list(criteria)}\n\n# Diff ${range}\n\n\`\`\`diff\n${diff}\n\`\`\`\n\n# Parent Branch drift (commits made directly to ${handoff.parentBranch} since the shaped commit, not task PR merges; list them in "drift" and never fail the Task for them)\n\n${renderDrift(drift)}\n${verdictInstructions({ commit, specRevision: handoff.specRevision })}`,
   };
 }
 
@@ -129,6 +133,7 @@ function publish(ctx, task, commit, verdict) {
 
 async function advanceTask(ctx, task) {
   const key = taskKey(task.slug, task.taskId);
+  task.loop ??= 1; // the current review loop; the Implementer's first run and the first review are loop 1
   if (task.phase === 'implement') {
     const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task));
     if (r.status === 'completed') {
@@ -142,23 +147,24 @@ async function advanceTask(ctx, task) {
     const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
     if (r.status !== 'completed') return void ctx.log(`${key}: reviewer ${r.status}${r.error ? `: ${r.error}` : ''}`);
     task.step = null;
-    const { handoff } = specContext(ctx, task);
+    const { handoff, def, protocol } = specContext(ctx, task);
     const verdict = parseVerdict(r.lastMessage);
-    const decision = decide(verdict, { commit, specRevision: handoff.specRevision });
+    const maxLoops = protocol.workflow.max_review_loops;
+    const decision = decide(verdict, { commit, specRevision: handoff.specRevision, loop: task.loop, maxLoops });
     if (decision.action === 'publish') publish(ctx, task, commit, verdict);
-    else {
-      // Looping back to the Implementer and the Blocked Run belong to ticket #4; until then nothing is published and a human is told.
-      task.phase = 'held';
-      task.heldReason = decision.reason;
+    else if (decision.action === 'loop_back') {
+      ctx.log(`${key}: review loop ${task.loop} found defects; back to the Implementer`);
+      task.defects = decision.defects;
+      task.loop += 1;
+      task.phase = 'implement';
       ctx.save();
-      ctx.log(`${key}: held, ${decision.reason}`);
-      try {
-        ctx.herdr.notify(`${key} needs a decision`, decision.reason);
-      } catch (error) {
-        ctx.log(`could not raise a Herdr notification: ${error.message}`);
-      }
+      return advanceTask(ctx, task); // bounded by max_review_loops
+    } else {
+      ctx.log(`${key}: ${decision.kind}; Blocked Run`);
+      startBlockedRun(ctx, task, { ...decision, commit, specRevision: handoff.specRevision, title: def.title, maxLoops });
     }
   }
+  if (task.phase === 'blocking') postBlockedRun(ctx, task);
 }
 
 /** Run one poll. Returns false when another poll holds the lock. */

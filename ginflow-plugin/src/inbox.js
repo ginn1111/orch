@@ -1,0 +1,108 @@
+// Inbox bridge: the only module that talks to the Plannotator Inbox, always through the operator's configured Inbox command
+// (`ssh <host> plannotator`, or the local `plannotator`): `<command> inbox call <action> -` with the action's JSON on stdin.
+// Exit 0 = ok (one JSON value on stdout), 1 = refused or Inbox off, anything else (SSH's 255, a timeout, no such command) = unreachable.
+// Callers treat every InboxError the same way: change no Task state for that call and retry on the next poll.
+//
+// API for other tickets: `createInbox(config, env)` gives `{ call(action, payload), postBlockedRun(request) }`;
+// `call` is the generic action (`read_thread`, `resolve_message`, ...) and returns the parsed JSON reply.
+import { spawnSync } from 'node:child_process';
+
+export class InboxError extends Error {}
+export class InboxUnreachable extends InboxError {}
+export class InboxRefused extends InboxError {}
+
+const CALL_TIMEOUT_MS = 60_000;
+
+/** The three choices offered by a Blocked Run that has no Decision Boundary question. Later tickets match answers against these labels. */
+export const CHOICES = { narrow: 'Narrow the spec', manual: 'Fix it manually', abandon: 'Abandon' };
+
+export const threadName = (slug, taskId) => `ginflow/${slug}/${taskId}`;
+
+/** Built from the spec revision, the task ID and the commit, so a retried send reuses it and the Inbox posts once. */
+export const idempotencyKey = ({ specRevision, taskId, commit }) => `${specRevision}/${taskId}/${commit}`;
+
+/** Split a command line into words; single or double quotes group words. No other shell syntax is interpreted. */
+export function splitCommand(text) {
+  const words = [];
+  let word = null;
+  let quote = null;
+  for (const c of text) {
+    if (quote) {
+      if (c === quote) quote = null;
+      else word += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      word ??= '';
+    } else if (/\s/.test(c)) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else word = (word ?? '') + c;
+  }
+  if (word !== null) words.push(word);
+  return words;
+}
+
+const oneLine = (text) => String(text).replace(/\s*\n\s*/g, ' ').trim();
+const fence = (text) => '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+
+function questionBlock({ prompt, choices = [] }, { slug, taskId }) {
+  return [
+    ':::question',
+    oneLine(prompt),
+    '',
+    `Stopped: Task ${taskId} cannot go on until this is answered`,
+    `Stakes: Task ${taskId} of spec ${slug} stays a Blocked Run; nothing is pushed or opened on GitHub meanwhile.`,
+    ...(choices.length ? ['', ...choices.map((c) => `- [ ] ${oneLine(c)}`)] : []),
+    ':::',
+  ].join('\n');
+}
+
+/**
+ * The Inbox message for a Blocked Run: a summary, the findings (defects or conflicting branches), one question per open
+ * Decision Boundary (or the standard three-choice question when there is none), then the patch as a fenced `diff` block.
+ * `questions` is `[{ prompt, choices? }]`; `patch` is omitted from the body when empty (a dependency merge that never produced a base).
+ */
+export function renderBlockedRun({ slug, taskId, title, summary, findings = [], questions = [], patch = '' }) {
+  const asked = questions.length
+    ? questions
+    : [{ prompt: `How should Task ${taskId} (${title}) go on?`, choices: [CHOICES.narrow, CHOICES.manual, CHOICES.abandon] }];
+  const parts = [`${summary}\n\nNothing was pushed and no pull request was opened.`];
+  if (findings.length) parts.push(findings.map((f) => `- ${oneLine(f)}`).join('\n'));
+  parts.push(...asked.map((q) => questionBlock(q, { slug, taskId })));
+  if (patch.trim()) {
+    const f = fence(patch);
+    parts.push(`Patch:\n\n${f}diff\n${patch.replace(/\n$/, '')}\n${f}`);
+  }
+  return { subject: `${slug}/${taskId}: ${title} needs a decision`, body: parts.join('\n\n') };
+}
+
+export function createInbox(config, env) {
+  const command = splitCommand(config.inboxCommand);
+  const inbox = {
+    /** Run one Inbox action; returns its parsed JSON reply, throws InboxUnreachable or InboxRefused. */
+    call(action, payload) {
+      const [cmd, ...head] = command;
+      const r = spawnSync(cmd, [...head, 'inbox', 'call', action, '-'], { input: JSON.stringify(payload), env, encoding: 'utf8', timeout: CALL_TIMEOUT_MS });
+      if (r.error) throw new InboxUnreachable(`Inbox command ${cmd}: ${r.error.message}`);
+      if (r.status === 1) throw new InboxRefused(`Inbox refused ${action}: ${(r.stderr || r.stdout).trim()}`);
+      if (r.status !== 0) throw new InboxUnreachable(`Inbox unreachable (${cmd} exited ${r.status ?? r.signal}) during ${action}`);
+      try {
+        return JSON.parse(r.stdout);
+      } catch {
+        throw new InboxRefused(`Inbox ${action} replied with something that is not JSON`);
+      }
+    },
+    /**
+     * Post one Blocked Run to its Task's thread `ginflow/{slug}/{task_id}`. Safe to repeat: the idempotency key is
+     * (spec revision, task ID, commit), so a send that landed before its connection dropped is not posted twice.
+     * @returns {{ threadId: string, messageId: string, cursor: string | undefined }}
+     */
+    postBlockedRun({ slug, taskId, specRevision, commit, ...message }) {
+      const { subject, body } = renderBlockedRun({ slug, taskId, ...message });
+      const reply = inbox.call('send_message', { thread: threadName(slug, taskId), subject, body, idempotency_key: idempotencyKey({ specRevision, taskId, commit }) });
+      if (!reply?.message_id || !reply?.thread_id) throw new InboxRefused('Inbox send_message did not return a message and thread id');
+      return { threadId: reply.thread_id, messageId: reply.message_id, cursor: reply.cursor };
+    },
+  };
+  return inbox;
+}

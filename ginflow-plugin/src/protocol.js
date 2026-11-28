@@ -19,5 +19,6 @@ export function loadProtocol(g, commit) {
     const r = workflow.roles?.[role];
     if (!r?.agent || !r?.provider) throw new Error(`.ginflow/workflow.yaml: roles.${role} needs agent and provider`);
   }
+  if (!Number.isInteger(workflow.max_review_loops) || workflow.max_review_loops < 1) throw new Error('.ginflow/workflow.yaml: max_review_loops must be a positive integer');
   return { workflow, implementPrompt: text.implement, reviewPrompt: text.review, prBodyTemplate: text.prBody };
 }
