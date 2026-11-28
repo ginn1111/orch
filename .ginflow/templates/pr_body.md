@@ -6,6 +6,12 @@ Task `{{task_id}}` of spec `{{slug}}`.
 
 {{acceptance}}
 
+### Parent Branch drift
+
+Commits made directly to the Parent Branch since the shaped commit, not task PR merges. Informational only.
+
+{{drift}}
+
 ### Review
 
 - Reviewed commit: `{{commit}}`

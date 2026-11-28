@@ -22,6 +22,8 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | `herdr.js` | Herdr adapter | worktree workspace, status token and label, notification | |
 | `state.js` | | JSON state file, poll lock | |
 
+Parent Branch drift (#10) lives in `drift.js`: fed to the Reviewer prompt and copied from the verdict into the PR body `{{drift}}` section.
+
 Inbox bridge (#4) and manual overrides (#9) are not present yet: add `inbox.js` next to `cao.js` and wire it in `poll.js`.
 
 ## Test seam (`testkit/`)
