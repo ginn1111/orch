@@ -13,7 +13,7 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | Module | Spec module | Ticket #2 implements | Extended by |
 | --- | --- | --- | --- |
 | `handoff.js` | Handoff detector | shaped commits, Parent Branch, hand off once | |
-| `task-graph.js` | Task Graph reader | frontmatter shape, branch-safe ids | #3 graph rejections |
+| `task-graph.js` | Task Graph reader | frontmatter shape, branch-safe ids, graph rejections (#3) | #3 graph rejections (done) |
 | `stacker.js` | Stacker | Task with no dependencies | #5, #6, #9 |
 | `cao.js` | CAO launcher | `advanceStep`: submit, poll by job id, retry | #4, #7 (Scribe) |
 | `verdict.js` | Verdict handler | verdict block, `pass` publishes | #4 loop back, Blocked Run |

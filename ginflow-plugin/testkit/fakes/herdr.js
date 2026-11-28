@@ -45,6 +45,11 @@ if (area === 'worktree' && action === 'create') {
   git(cwd, 'worktree', 'add', ...(branchExists ? [path, branch] : ['-b', branch, path, base ?? 'HEAD']));
   const { workspace } = workspaceFor(path, label);
   reply('worktree_created', { workspace, worktree: { branch, path } });
+} else if (area === 'workspace' && action === 'create') {
+  const id = `w${state.next++}`;
+  state.workspaces[id] = { path: flags.cwd?.[0], label: flags.label?.[0], tokens: {} };
+  writeJson('herdr.json', state);
+  reply('workspace_info', { workspace: { workspace_id: id, label: flags.label?.[0] } });
 } else if (area === 'worktree' && action === 'open') {
   const path = flags.path?.[0];
   if (!existsSync(path)) fail('worktree_not_found', path);
@@ -66,5 +71,7 @@ if (area === 'worktree' && action === 'create') {
   writeJson('herdr.json', state);
   reply('workspace_info', { workspace: { workspace_id: positional[0], label: positional[1] } });
 } else if (area === 'notification' && action === 'show') {
+  state.notifications = [...(state.notifications ?? []), { title: positional[0], body: flags.body?.[0] }];
+  writeJson('herdr.json', state);
   reply('ok', {});
 } else fail('unsupported', `fake herdr: unsupported command: ${line}`);
