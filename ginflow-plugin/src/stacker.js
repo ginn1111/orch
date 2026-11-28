@@ -1,5 +1,5 @@
 // Stacker: creates a Task's branch and worktree at its base and opens it as a Herdr workspace.
-// Ticket #2 handles a Task with no dependencies (base = shaped commit). #5 adds one dependency (base = its reviewed head), #6 several, and the re-reviewed merge (#9).
+// Ticket #2 handles a Task with no dependencies (base = shaped commit). #5 adds one dependency (base = its reviewed head), #6 several (base = the merge of their reviewed heads), and #9 the re-reviewed merge.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -37,6 +37,31 @@ export function ensureTaskWorktree(ctx, { slug, taskId, base, initialState }) {
     }
     return { workspaceId: null, path, branch };
   }
+}
+
+/**
+ * In the Task's worktree (on its branch at the first dependency's reviewed head), `git merge --no-ff` each other dependency's reviewed head.
+ * `dependencies` is `[{ branch, head }]` in graph order. A head already contained in the branch is skipped, so a repeat after a crash is safe.
+ * @returns {{ base: string } | { conflict: { branches: string[], files: string[] } }} the merge result, or the conflict after the merge was aborted
+ */
+export function mergeDependencies(ctx, { path, branch, dependencies }) {
+  const git = (...args) => ctx.g.git('-C', path, ...args);
+  if (ctx.g.try('-C', path, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD') !== null) git('merge', '--abort'); // a merge left half done by a crash
+  const merged = [dependencies[0].branch];
+  for (const dependency of dependencies.slice(1)) {
+    if (ctx.g.try('-C', path, 'merge-base', '--is-ancestor', dependency.head, 'HEAD') === null) {
+      try {
+        git('merge', '--no-ff', '-m', `Merge ${dependency.branch} into ${branch}`, dependency.head);
+      } catch (error) {
+        const files = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
+        if (files.length === 0) throw error; // not a content conflict (identity, dirty worktree, ...): retried on the next poll
+        git('merge', '--abort');
+        return { conflict: { branches: [...merged, dependency.branch], files } };
+      }
+    }
+    merged.push(dependency.branch);
+  }
+  return { base: git('rev-parse', 'HEAD') };
 }
 
 /** A Task has passed review once it is published, and stays reviewed after a human merges it. */

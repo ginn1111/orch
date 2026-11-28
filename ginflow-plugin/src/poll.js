@@ -12,7 +12,7 @@ import { loadProtocol } from './protocol.js';
 import { createPublisher, renderTemplate } from './publisher.js';
 import { acquireLock, loadState, saveState } from './state.js';
 import { cleanUpMerged, watchMerge } from './merge.js';
-import { closeWaitingWorkspace, ensureTaskWorktree, hasPassedReview, openWaitingWorkspace, stackedPrBase, taskKey } from './stacker.js';
+import { closeWaitingWorkspace, ensureTaskWorktree, hasPassedReview, mergeDependencies, openWaitingWorkspace, stackedPrBase, taskKey } from './stacker.js';
 import { reportTaskState, stateOf } from './status.js';
 import { criteriaText, readTaskGraph } from './task-graph.js';
 import { decide, parseVerdict, verdictInstructions } from './verdict.js';
@@ -73,9 +73,9 @@ function reportRejections(ctx) {
 }
 
 /**
- * Start every Task that can start. A Task with no dependencies starts at the shaped commit; a Task with one dependency waits (WAITING)
- * until that dependency has passed review, then starts at its reviewed head. A dependency that is a Blocked Run has not passed review.
- * Tasks with several dependencies are left to ticket #6.
+ * Start every Task that can start. A Task with no dependencies starts at the shaped commit; a Task with dependencies waits (WAITING) until
+ * every one has passed review, then starts at the first dependency's reviewed head with the others' reviewed heads merged in (`--no-ff`).
+ * A dependency that is a Blocked Run has not passed review. A merge conflict aborts the merge and makes the Task a Blocked Run.
  */
 function startTasks(ctx) {
   for (const handoff of Object.values(ctx.state.handoffs)) {
@@ -84,26 +84,44 @@ function startTasks(ctx) {
     for (const task of graph.spec.tasks) {
       const key = taskKey(handoff.slug, task.id);
       const existing = ctx.state.tasks[key];
-      if ((existing && existing.phase !== 'waiting') || task.dependsOn.length > 1) continue;
-      let base = handoff.commit;
-      if (task.dependsOn.length === 1) {
-        const dependency = ctx.state.tasks[taskKey(handoff.slug, task.dependsOn[0])];
-        if (!hasPassedReview(dependency)) {
-          if (!existing) {
-            ctx.state.tasks[key] = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, phase: 'waiting', workspaceId: openWaitingWorkspace(ctx, { slug: handoff.slug, taskId: task.id }) };
-            ctx.save();
-            ctx.log(`${key} waits for ${task.dependsOn[0]} to pass review`);
-          }
-          continue;
+      if (existing && existing.phase !== 'waiting') continue;
+      const dependencies = task.dependsOn.map((id) => ctx.state.tasks[taskKey(handoff.slug, id)]);
+      const pending = task.dependsOn.filter((id, i) => !hasPassedReview(dependencies[i]));
+      if (pending.length > 0) {
+        if (!existing) {
+          ctx.state.tasks[key] = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, phase: 'waiting', workspaceId: openWaitingWorkspace(ctx, { slug: handoff.slug, taskId: task.id }) };
+          ctx.save();
+          ctx.log(`${key} waits for ${pending.join(', ')} to pass review`);
         }
-        base = dependency.reviewedCommit;
+        continue;
       }
+      const start = dependencies.length === 0 ? handoff.commit : dependencies[0].reviewedCommit;
       try {
         if (existing) closeWaitingWorkspace(ctx, existing);
-        const { workspaceId, path, branch } = ensureTaskWorktree(ctx, { slug: handoff.slug, taskId: task.id, base, initialState: 'EXECUTING' });
-        ctx.state.tasks[key] = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, base, branch, path, workspaceId, phase: 'implement', step: null };
+        const { workspaceId, path, branch } = ensureTaskWorktree(ctx, { slug: handoff.slug, taskId: task.id, base: start, initialState: 'EXECUTING' });
+        const record = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, base: start, branch, path, workspaceId, phase: 'implement', step: null };
+        if (dependencies.length > 1) {
+          const merged = mergeDependencies(ctx, { path, branch, dependencies: dependencies.map((d) => ({ branch: d.branch, head: d.reviewedCommit })) });
+          if (merged.conflict) {
+            record.base = null; // the merge never produced a base
+            ctx.state.tasks[key] = record;
+            ctx.log(`${key}: merging ${merged.conflict.branches.join(', ')} conflicts; Blocked Run`);
+            startBlockedRun(ctx, record, {
+              kind: 'dependency_conflict',
+              findings: [`Conflicting branches: ${merged.conflict.branches.join(', ')}`, `Conflicting files: ${merged.conflict.files.join(', ')}`],
+              questions: [],
+              commit: start,
+              specRevision: handoff.specRevision,
+              title: task.title,
+              patch: false,
+            });
+            continue;
+          }
+          record.base = merged.base;
+        }
+        ctx.state.tasks[key] = record;
         ctx.save();
-        ctx.log(`started ${key} at ${base.slice(0, 8)}`);
+        ctx.log(`started ${key} at ${record.base.slice(0, 8)}`);
       } catch (error) {
         ctx.log(`could not start ${key}: ${error.message}`);
       }
@@ -156,7 +174,7 @@ function publish(ctx, task, commit, verdict) {
   // One dependency: the PR targets that dependency's branch (or where its PR was merged), so it shows only this Task's changes.
   const prBase = dependsOn.length === 1 ? stackedPrBase(ctx, ctx.state.tasks[taskKey(task.slug, dependsOn[0])]) : handoff.parentBranch;
   ctx.publisher.pushForPR({ branch: task.branch, parentBranch: prBase });
-  const body = renderTemplate(protocol.prBodyTemplate, {
+  let body = renderTemplate(protocol.prBodyTemplate, {
     title: def.title,
     task_id: def.id,
     slug: task.slug,
@@ -166,6 +184,8 @@ function publish(ctx, task, commit, verdict) {
     base: task.base,
     drift: renderDrift(verdict.drift ?? []),
   });
+  // Several dependencies: the PR targets the Parent Branch, so the body says which PRs a human merges first.
+  if (dependsOn.length > 1) body = `Merge after: ${dependsOn.map((id) => ctx.state.tasks[taskKey(task.slug, id)].prUrl).join(', ')}\n\n${body}`;
   task.prUrl = ctx.publisher.publishTaskPR({ branch: task.branch, base: prBase, title: `[${task.slug}/${def.id}] ${def.title}`, body });
   task.prNumber = Number(task.prUrl.match(/\/pull\/(\d+)/)?.[1]);
   task.reviewedCommit = commit;

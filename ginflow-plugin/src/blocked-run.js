@@ -2,7 +2,7 @@
 // Two steps, so an unreachable Inbox changes nothing and a retry never re-runs the review:
 //   `startBlockedRun` records what to say (phase `blocking`, state label unchanged);
 //   `postBlockedRun` sends it on each poll until the Inbox takes it (phase `blocked`, NEED_DECISION, Herdr notification).
-// Used by #4 (escalate, loops_exhausted); #6 and #9 start a Blocked Run for a dependency merge conflict or a blocked published Task the same way.
+// Used by #4 (escalate, loops_exhausted); #6 starts one for a dependency merge conflict (`dependency_conflict`, `patch: false`); #9 for a blocked published Task the same way.
 import { InboxError } from './inbox.js';
 import { taskKey } from './stacker.js';
 
@@ -11,6 +11,7 @@ export const MAX_PATCH_CHARS = 200_000;
 const SUMMARY = {
   escalate: (task, def) => `Task ${task.taskId} (${def.title}) hit a Decision Boundary of the Shaped Spec during review.`,
   loops_exhausted: (task, def, maxLoops) => `Task ${task.taskId} (${def.title}) still has defects after ${maxLoops} review loops.`,
+  dependency_conflict: (task, def) => `Task ${task.taskId} (${def.title}) could not start: its dependencies' reviewed work conflicts when merged.`,
 };
 
 /**
