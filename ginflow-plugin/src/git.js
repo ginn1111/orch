@@ -33,6 +33,7 @@ export function createGit(repo, env, pushEnv = env) {
         return null;
       }
     },
+    fetch: (...refspecs) => run('git', ['fetch', '-q', 'origin', ...refspecs], { cwd: repo, env: pushEnv }),
     push: (...refs) => run('git', ['push', 'origin', ...refs], { cwd: repo, env: pushEnv }),
   };
 }

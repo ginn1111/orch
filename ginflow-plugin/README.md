@@ -4,7 +4,7 @@ Turns a Shaped Spec into reviewed task PRs. Spec: `docs/specs/ginflow-light-orch
 
 Run: `herdr plugin link ginflow-plugin`, then open the `poller` pane (long-lived), or schedule `herdr plugin action invoke ginflow.orchestrator.poll` from a systemd timer or launchd job. Test: `node --test` from the repository root.
 
-Configuration (environment, or `$HERDR_PLUGIN_CONFIG_DIR/config.json`): `GINFLOW_REPO`, `GINFLOW_CAO_URL`, `GINFLOW_INBOX_COMMAND`, `GINFLOW_GITHUB_TOKEN`, `GINFLOW_POLL_INTERVAL`. The token is passed only to `gh` and `git push`.
+Configuration (environment, or `$HERDR_PLUGIN_CONFIG_DIR/config.json`): `GINFLOW_REPO`, `GINFLOW_CAO_URL`, `GINFLOW_INBOX_COMMAND`, `GINFLOW_GITHUB_TOKEN`, `GINFLOW_POLL_INTERVAL`, `GINFLOW_DEFAULT_BRANCH` (the Parent PR's base, default `main`). The token is passed only to `gh` and `git push`.
 
 ## Modules (`src/`)
 
@@ -22,8 +22,9 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | `decisions.js` | Inbox bridge (reading) | #7: a Blocked Run answered in the Inbox is applied once: Scribe (`reconciling`), fix manually (`manual`), abandon (`abandoning` → `abandoned`) | |
 | `attach.js` | Manual overrides | #7: the `attach` action opens a terminal tab in the focused Task's worktree | #9 re-run, block |
 | `blocked-run.js` | Blocked Run | #4: `startBlockedRun` records, `postBlockedRun` retries each poll until the Inbox has it, then `NEED_DECISION` + Herdr notification | #6: `dependency_conflict` (no patch); #9 starts Blocked Runs of its own |
-| `publisher.js` | Publisher | push, task PR, `ready_to_merge` | #5, #8, #9 |
-| `status.js` | State provider | EXECUTING, REVIEWING, READY_TO_MERGE, NEED_DECISION; #7 RECONCILING | #8 |
+| `publisher.js` | Publisher | push, task PR, `ready_to_merge`; #8: `syncParentBranch`, `findParentPR`, `openParentPR` (draft), `markParentPRReady` | #9 |
+| `parent-pr.js` | Publisher (Parent PR) | #8: `syncParentPr` opens one draft Parent PR into `GINFLOW_DEFAULT_BRANCH` (default `main`) once every Task that was not abandoned has passed review, then marks it ready once origin's Parent Branch contains every such Task's `reviewedCommit` (`git merge-base --is-ancestor`) | |
+| `status.js` | State provider | EXECUTING, REVIEWING, READY_TO_MERGE, NEED_DECISION; #7 RECONCILING; #8 `PARENT_PR_DRAFT` / `PARENT_PR_READY`, shown in a Herdr workspace of its own per spec (`{slug} [PARENT_PR_DRAFT]`) | |
 | `herdr.js` | Herdr adapter | worktree workspace, status token and label, notification | |
 | `state.js` | | JSON state file, poll lock | |
 

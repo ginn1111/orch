@@ -21,6 +21,8 @@ export function loadConfig(env = process.env) {
     caoUrl: (env.GINFLOW_CAO_URL ?? file.caoUrl ?? 'http://localhost:9889').replace(/\/$/, ''),
     // Unset means the local `plannotator`. Used by the Inbox bridge (ticket #4).
     inboxCommand: env.GINFLOW_INBOX_COMMAND ?? file.inboxCommand ?? 'plannotator',
+    // The branch the Parent PR targets (the spec says `main`).
+    defaultBranch: env.GINFLOW_DEFAULT_BRANCH ?? file.defaultBranch ?? 'main',
     githubToken: env.GINFLOW_GITHUB_TOKEN ?? file.githubToken,
     herdrBin: env.HERDR_BIN_PATH ?? 'herdr',
     pollIntervalSeconds: Number(env.GINFLOW_POLL_INTERVAL ?? file.pollIntervalSeconds ?? 90),

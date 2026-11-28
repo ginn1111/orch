@@ -15,6 +15,24 @@ export const PHASE_STATE = {
 
 export const stateOf = (task) => PHASE_STATE[task.phase];
 
+/** The spec's Parent PR state, once the Parent PR exists. */
+export const parentPrStateOf = (handoff) => (handoff.parentPr?.number && !handoff.parentPr.closed ? (handoff.parentPr.ready ? 'PARENT_PR_READY' : 'PARENT_PR_DRAFT') : undefined);
+
+/** Show the spec's Parent PR state in its own Herdr workspace (no worktree), `{slug} [PARENT_PR_DRAFT]`, then `[PARENT_PR_READY]`. */
+export function reportParentPrState(ctx, handoff) {
+  const state = parentPrStateOf(handoff);
+  if (!state || handoff.parentPr.reportedState === state) return;
+  try {
+    handoff.parentPr.workspaceId ??= ctx.herdr.createWorkspace({ label: `${handoff.slug} [${state}]` });
+    ctx.herdr.reportState(handoff.parentPr.workspaceId, state);
+    ctx.herdr.rename(handoff.parentPr.workspaceId, `${handoff.slug} [${state}]`);
+    handoff.parentPr.reportedState = state;
+    ctx.save();
+  } catch (error) {
+    ctx.log(`could not report ${state} for ${handoff.slug}: ${error.message}`);
+  }
+}
+
 /** Push the Task's state to its workspace (token for sidebar rows, and the label, which shows everywhere). */
 export function reportTaskState(ctx, task) {
   if (!task.workspaceId) return;

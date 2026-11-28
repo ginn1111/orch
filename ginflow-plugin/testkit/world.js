@@ -138,14 +138,35 @@ export async function createWorld(options = {}) {
     branches: () => git('for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n').filter(Boolean),
     originRefs: () => Object.fromEntries(execFileSync('git', ['-C', dirs.origin, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads'], { encoding: 'utf8', env: gitEnv }).split('\n').filter(Boolean).map((l) => l.split(' '))),
     worktrees: () => git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)).filter((p) => p !== dirs.repo),
-    workspaces: () => Object.values(readFake('herdr.json', { workspaces: {} }).workspaces),
+    /** Task (and rejection) workspaces; the spec's Parent PR workspace is `parentWorkspace()`. */
+    workspaces: () => Object.values(readFake('herdr.json', { workspaces: {} }).workspaces).filter((ws) => !/^PARENT_PR_/.test(ws.tokens?.state ?? '')),
+    /** The Herdr workspace showing the spec's Parent PR state, or undefined. */
+    parentWorkspace: () => Object.values(readFake('herdr.json', { workspaces: {} }).workspaces).find((ws) => /^PARENT_PR_/.test(ws.tokens?.state ?? '')),
     notifications: () => readFake('herdr.json', { notifications: [] }).notifications ?? [],
-    prs: () => readFake('gh.json', { prs: [] }).prs,
+    /** Task PRs (heads `feat/...`); the spec's Parent PR is `parentPrs()`. */
+    prs: () => readFake('gh.json', { prs: [] }).prs.filter((pr) => pr.head.startsWith('feat/')),
+    /** PRs from a Parent Branch (any head that is not a task branch). */
+    parentPrs: () => readFake('gh.json', { prs: [] }).prs.filter((pr) => !pr.head.startsWith('feat/')),
     /** A human merges a task PR on GitHub. */
     mergePr(number) {
       const gh = readFake('gh.json', { prs: [] });
       gh.prs.find((pr) => pr.number === number).state = 'merged';
       writeFileSync(join(dirs.fake, 'gh.json'), JSON.stringify(gh));
+    },
+    /**
+     * A human merges a task PR on GitHub for real: the PR is marked merged and its head is merged (`--no-ff`) into its base on origin,
+     * as GitHub's merge button does. Origin's branch moves; the operator's local branches do not.
+     */
+    mergeOnGithub(number) {
+      const pr = readFake('gh.json', { prs: [] }).prs.find((p) => p.number === number);
+      const clone = join(root, `merge-${number}`);
+      const run = (...args) => execFileSync('git', ['-C', clone, ...args], { encoding: 'utf8', env: gitEnv });
+      execFileSync('git', ['clone', '-q', dirs.origin, clone], { env: gitEnv });
+      run('checkout', '-q', pr.base);
+      run('merge', '-q', '--no-ff', '-m', `Merge PR #${number}`, `origin/${pr.head}`);
+      run('push', '-q', 'origin', pr.base);
+      rmSync(clone, { recursive: true, force: true });
+      world.mergePr(number);
     },
     inboxCalls: () => world.calls('plannotator'),
     /** Messages the Inbox holds (one per idempotency key). */

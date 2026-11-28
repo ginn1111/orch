@@ -16,8 +16,8 @@ if (area === 'pr' && action === 'list') {
   const base = flags.base?.[0];
   out(
     state.prs
-      .filter((pr) => pr.state === 'open' && (!head || pr.head === head) && (!base || pr.base === base))
-      .map((pr) => ({ number: pr.number, url: pr.url, baseRefName: pr.base, headRefName: pr.head, isDraft: pr.draft, labels: pr.labels.map((name) => ({ name })) })),
+      .filter((pr) => (flags.state?.[0] === 'all' || pr.state === 'open') && (!head || pr.head === head) && (!base || pr.base === base))
+      .map((pr) => ({ number: pr.number, url: pr.url, baseRefName: pr.base, headRefName: pr.head, isDraft: pr.draft, state: pr.state.toUpperCase(), labels: pr.labels.map((name) => ({ name })) })),
   );
 } else if (area === 'pr' && action === 'view') {
   const pr = state.prs.find((p) => String(p.number) === positional[0]);
@@ -54,6 +54,14 @@ if (area === 'pr' && action === 'list') {
   for (const label of flags['remove-label'] ?? []) pr.labels = pr.labels.filter((l) => l !== label);
   writeJson('gh.json', state);
   out(pr.url);
+} else if (area === 'pr' && action === 'ready') {
+  const pr = state.prs.find((p) => String(p.number) === positional[0]);
+  if (!pr) {
+    process.stderr.write('no such pull request\n');
+    process.exit(1);
+  }
+  pr.draft = false;
+  writeJson('gh.json', state);
 } else if (area === 'label' && action === 'create') {
   if (!state.labels.includes(positional[0])) state.labels.push(positional[0]);
   writeJson('gh.json', state);

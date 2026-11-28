@@ -1,5 +1,5 @@
 // Publisher: pushes reviewed work and opens or updates task PRs. The only GitHub caller; it never merges or approves.
-// Ticket #2: open/update a task PR into the Parent Branch labelled `ready_to_merge`. #5 retargets stacked PRs, #6 `Merge after:`, #8 the Parent PR, #9 clears the label.
+// Ticket #2: open/update a task PR into the Parent Branch labelled `ready_to_merge`. #5 retargets stacked PRs, #6 `Merge after:`, #8 the Parent PR (draft, then ready), #9 clears the label.
 import { run } from './git.js';
 
 export const READY_LABEL = 'ready_to_merge';
@@ -15,6 +15,28 @@ export function createPublisher(config, g, ghEnv) {
       if (g.git('ls-remote', '--heads', 'origin', parentBranch) === '') g.push(parentBranch);
       g.push(branch);
     },
+    /**
+     * Bring origin's Parent Branch up to date for the Parent PR: push the local branch when origin lacks it or is strictly behind it, never
+     * force. Humans merge task PRs into origin's copy, so a local branch that is behind or diverged is left alone.
+     * Returns the remote-tracking ref (`refs/remotes/origin/{branch}`) holding origin's Parent Branch.
+     */
+    syncParentBranch(parentBranch) {
+      const ref = `refs/remotes/origin/${parentBranch}`;
+      const onOrigin = g.git('ls-remote', '--heads', 'origin', parentBranch) !== '';
+      if (!onOrigin) g.push(parentBranch);
+      g.fetch(`+refs/heads/${parentBranch}:${ref}`);
+      if (onOrigin && g.revParse(ref) !== g.revParse(parentBranch) && g.try('merge-base', '--is-ancestor', ref, parentBranch) !== null) {
+        g.push(parentBranch);
+        g.fetch(`+refs/heads/${parentBranch}:${ref}`);
+      }
+      return ref;
+    },
+    /** The Parent PR for this head and base in any state, as `{ number, url, isDraft, state }`, or null. */
+    findParentPR: ({ head, base }) => JSON.parse(gh(['pr', 'list', '--head', head, '--base', base, '--state', 'all', '--json', 'number,url,isDraft,state']) || '[]')[0] ?? null,
+    /** Open the Parent PR as a draft. Returns its URL. */
+    openParentPR: ({ head, base, title, body }) => gh(['pr', 'create', '--draft', '--head', head, '--base', base, '--title', title, '--body-file', '-'], body),
+    /** Mark the Parent PR ready for review. The plugin never merges or approves it. */
+    markParentPRReady: (number) => void gh(['pr', 'ready', String(number)]),
     /** A task PR's `{ state: 'OPEN' | 'MERGED' | 'CLOSED', baseRefName }`. */
     prInfo: (number) => JSON.parse(gh(['pr', 'view', String(number), '--json', 'state,baseRefName'])),
     /** Retarget every open PR based on branch `from` to branch `to`, after the PR that merged `from` is merged. Returns the PR numbers. */

@@ -14,7 +14,8 @@ import { createPublisher, renderTemplate } from './publisher.js';
 import { acquireLock, loadState, saveState } from './state.js';
 import { cleanUpMerged, watchMerge } from './merge.js';
 import { closeWaitingWorkspace, ensureTaskWorktree, hasPassedReview, mergeDependencies, openWaitingWorkspace, stackedPrBase, taskKey } from './stacker.js';
-import { reportTaskState, stateOf } from './status.js';
+import { syncParentPr } from './parent-pr.js';
+import { reportParentPrState, reportTaskState, stateOf } from './status.js';
 import { criteriaText, readTaskGraph } from './task-graph.js';
 import { decide, parseVerdict, verdictInstructions } from './verdict.js';
 
@@ -285,6 +286,14 @@ export async function poll(config, log = console.log) {
       }
     }
     for (const task of Object.values(ctx.state.tasks)) reportTaskState(ctx, task);
+    for (const handoff of Object.values(ctx.state.handoffs)) {
+      try {
+        syncParentPr(ctx, handoff);
+      } catch (error) {
+        log(`${handoff.slug}: Parent PR: ${error.message}; will retry on the next poll`);
+      }
+      reportParentPrState(ctx, handoff);
+    }
     return true;
   } finally {
     unlock();

@@ -220,7 +220,7 @@ describe('publishing', () => {
     await w.poll();
     assert.equal(w.prs().length, 1);
     assert.equal(w.cao.requests.length, 2);
-    assert.equal(w.ghCalls().filter(([a, b]) => a === 'pr' && b === 'create').length, 1);
+    assert.equal(w.ghCalls().filter(([a, b, , head]) => a === 'pr' && b === 'create' && head === 'feat/auth-refresh/api').length, 1); // the task PR; the Parent PR is #8's
   });
 });
 
