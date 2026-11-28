@@ -1,0 +1,29 @@
+// Publisher: pushes reviewed work and opens or updates task PRs. The only GitHub caller; it never merges or approves.
+// Ticket #2: open/update a task PR into the Parent Branch labelled `ready_to_merge`. #5 retargets, #6 `Merge after:`, #8 the Parent PR, #9 clears the label.
+import { run } from './git.js';
+
+export const READY_LABEL = 'ready_to_merge';
+
+/** Fill `{{name}}` placeholders; an unknown placeholder is left visible rather than silently dropped. */
+export const renderTemplate = (template, values) => template.replace(/\{\{(\w+)\}\}/g, (whole, name) => values[name] ?? whole);
+
+export function createPublisher(config, g, ghEnv) {
+  const gh = (args, input) => run('gh', args, { cwd: config.repo, env: ghEnv, input });
+  return {
+    /** Push the Task branch; push the Parent Branch only when origin lacks it, so the PR has a base to target. */
+    pushForPR({ branch, parentBranch }) {
+      if (g.git('ls-remote', '--heads', 'origin', parentBranch) === '') g.push(parentBranch);
+      g.push(branch);
+    },
+    /** Open the task PR, or update the open one for this head. Returns its URL. */
+    publishTaskPR({ branch, base, title, body }) {
+      gh(['label', 'create', READY_LABEL, '--force', '--description', 'Reviewed by Ginflow; waiting for a human to merge']);
+      const open = JSON.parse(gh(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url,baseRefName,labels']) || '[]');
+      if (open.length > 0) {
+        gh(['pr', 'edit', String(open[0].number), '--base', base, '--title', title, '--body-file', '-', '--add-label', READY_LABEL], body);
+        return open[0].url;
+      }
+      return gh(['pr', 'create', '--head', branch, '--base', base, '--title', title, '--body-file', '-', '--label', READY_LABEL], body);
+    },
+  };
+}

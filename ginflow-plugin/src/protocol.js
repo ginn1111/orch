@@ -1,0 +1,23 @@
+// Ginflow protocol files, read from the Parent Branch at the shaped commit so execution uses exactly what was approved.
+import { parseYaml } from './yaml.js';
+
+const FILES = {
+  workflow: '.ginflow/workflow.yaml',
+  implement: '.ginflow/prompts/implement.md',
+  review: '.ginflow/prompts/review.md',
+  prBody: '.ginflow/templates/pr_body.md',
+};
+
+export function loadProtocol(g, commit) {
+  const text = {};
+  for (const [name, path] of Object.entries(FILES)) {
+    text[name] = g.show(commit, path);
+    if (text[name] === null) throw new Error(`${path} is missing at shaped commit ${commit.slice(0, 8)}`);
+  }
+  const workflow = parseYaml(text.workflow);
+  for (const role of ['implementer', 'reviewer']) {
+    const r = workflow.roles?.[role];
+    if (!r?.agent || !r?.provider) throw new Error(`.ginflow/workflow.yaml: roles.${role} needs agent and provider`);
+  }
+  return { workflow, implementPrompt: text.implement, reviewPrompt: text.review, prBodyTemplate: text.prBody };
+}

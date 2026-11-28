@@ -1,0 +1,155 @@
+// The mocked test seam. `createWorld()` builds, in a temp directory:
+//   - a Git repository with a local bare `origin` (pushes are real), the repository's real `.ginflow/` protocol files, and a shaped spec;
+//   - fake `gh`, `herdr` and `plannotator` executables first on PATH, all recording their calls;
+//   - a fake CAO HTTP server.
+// `world.poll()` runs ONE poll of the watcher as a real process. Tests then read only what is visible from outside:
+// branches, worktrees, origin refs, CAO requests, Herdr workspaces, PRs, Inbox calls.
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startFakeCao } from './fake-cao.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const pluginRoot = join(here, '..');
+const repoRoot = join(pluginRoot, '..');
+export const TOKEN = 'ghp_test_secret_token';
+
+export const specText = ({ slug = 'auth-refresh', status = 'shaped', tasks } = {}) => `---
+slug: ${slug}
+status: ${status}
+followup_count: 0
+tasks:
+${(tasks ?? [{ id: 'api', title: 'Token refresh endpoint', acceptance: ['AC-1', 'AC-2'] }])
+  .map((t) => `  - id: ${t.id}\n    title: ${t.title}${t.dependsOn ? `\n    depends_on: [${t.dependsOn.join(', ')}]` : ''}\n    acceptance: [${t.acceptance.join(', ')}]`)
+  .join('\n')}
+---
+
+# Spec: token refresh
+
+## Acceptance criteria
+
+- **AC-1**: A refresh request with a valid token returns a new token.
+- **AC-2**: An expired token is rejected with 401.
+- **AC-3**: The client refreshes silently.
+`;
+
+export async function createWorld(options = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ginflow-')));
+  const dirs = { origin: join(root, 'origin.git'), repo: join(root, 'repo'), fake: join(root, 'fake'), bin: join(root, 'bin'), state: join(root, 'state') };
+  for (const d of [dirs.fake, dirs.bin, dirs.state]) mkdirSync(d, { recursive: true });
+
+  const git = (...args) => execFileSync('git', ['-C', dirs.repo, ...args], { encoding: 'utf8', env: gitEnv }).trim();
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
+
+  execFileSync('git', ['init', '--bare', '-q', '-b', 'main', dirs.origin], { env: gitEnv });
+  execFileSync('git', ['init', '-q', '-b', 'main', dirs.repo], { env: gitEnv });
+  git('remote', 'add', 'origin', dirs.origin);
+  cpSync(join(repoRoot, '.ginflow'), join(dirs.repo, '.ginflow'), { recursive: true });
+  writeFileSync(join(dirs.repo, 'README.md'), '# target repo\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'initial');
+  git('push', '-q', 'origin', 'main');
+
+  for (const tool of ['gh', 'herdr', 'plannotator']) {
+    const path = join(dirs.bin, tool);
+    writeFileSync(path, `#!/bin/sh\nexec node ${join(here, 'fakes', `${tool}.js`)} "$@"\n`);
+    chmodSync(path, 0o755);
+  }
+  const cao = await startFakeCao();
+
+  const readFake = (name, fallback) => {
+    try {
+      return JSON.parse(readFileSync(join(dirs.fake, name), 'utf8'));
+    } catch {
+      return fallback;
+    }
+  };
+
+  const world = {
+    dirs,
+    cao,
+    git,
+    gitEnv,
+    /** Create `branch` from main and commit a spec on it. Returns the shaped commit. */
+    shape({ branch = 'shape/auth-refresh', text = specText(), path = 'docs/shaped/auth-refresh.md', message = 'Shape: auth refresh' } = {}) {
+      git('checkout', '-q', '-B', branch, 'main');
+      mkdirSync(dirname(join(dirs.repo, path)), { recursive: true });
+      writeFileSync(join(dirs.repo, path), text);
+      git('add', '-A');
+      git('commit', '-q', '-m', message);
+      return git('rev-parse', 'HEAD');
+    },
+    commit(branch, file, content = 'x\n', message = `edit ${file}`) {
+      git('checkout', '-q', branch);
+      mkdirSync(dirname(join(dirs.repo, file)), { recursive: true });
+      writeFileSync(join(dirs.repo, file), content);
+      git('add', '-A');
+      git('commit', '-q', '-m', message);
+      return git('rev-parse', 'HEAD');
+    },
+    /** Run one poll of the watcher as a real process. */
+    poll({ extraEnv = {} } = {}) {
+      // The suite must never reach the developer's real Herdr or GitHub: drop every ambient HERDR_*/token variable
+      // and point the plugin at the fakes explicitly.
+      const ambient = Object.fromEntries(Object.entries(gitEnv).filter(([k]) => !/^(HERDR_|GH_|GITHUB_|GINFLOW_)/.test(k)));
+      const env = {
+        ...ambient,
+        HERDR_BIN_PATH: join(dirs.bin, 'herdr'),
+        PATH: `${dirs.bin}:${process.env.PATH}`,
+        FAKE_DIR: dirs.fake,
+        GINFLOW_REPO: dirs.repo,
+        HERDR_PLUGIN_STATE_DIR: dirs.state,
+        GINFLOW_CAO_URL: cao.url,
+        GINFLOW_GITHUB_TOKEN: TOKEN,
+        GINFLOW_SUBMIT_GRACE_MS: '300',
+        ...extraEnv,
+      };
+      return new Promise((resolve, reject) => {
+        const child = spawn('node', [join(pluginRoot, 'bin', 'watcher.js'), 'poll'], { cwd: root, env });
+        let output = '';
+        child.stdout.on('data', (d) => (output += d));
+        child.stderr.on('data', (d) => (output += d));
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, output }));
+      });
+    },
+    script: (name, value) => writeFileSync(join(dirs.fake, name), JSON.stringify(value)),
+
+    // What is visible from outside.
+    calls: (tool) => readFileSync(join(dirs.fake, 'calls.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((c) => !tool || c.tool === tool),
+    branches: () => git('for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n').filter(Boolean),
+    originRefs: () => Object.fromEntries(execFileSync('git', ['-C', dirs.origin, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads'], { encoding: 'utf8', env: gitEnv }).split('\n').filter(Boolean).map((l) => l.split(' '))),
+    worktrees: () => git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)).filter((p) => p !== dirs.repo),
+    workspaces: () => Object.values(readFake('herdr.json', { workspaces: {} }).workspaces),
+    prs: () => readFake('gh.json', { prs: [] }).prs,
+    inboxCalls: () => world.calls('plannotator'),
+    ghCalls: () => world.calls('gh').map((c) => c.argv),
+
+    async close() {
+      await cao.close();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+  void options;
+  return world;
+}
+
+/** A worker that behaves like an Implementer: commits a file in the Task's worktree, then replies. */
+export const implementer = (file = 'src/refresh.js') => (request) => {
+  const dir = request.working_directory;
+  mkdirSync(join(dir, dirname(file)), { recursive: true });
+  writeFileSync(join(dir, file), 'export const refresh = () => {};\n');
+  execFileSync('git', ['-C', dir, 'add', '-A']);
+  execFileSync('git', ['-C', dir, '-c', 'user.name=Impl', '-c', 'user.email=i@example.com', 'commit', '-q', '-m', 'Implement task']);
+  return { state: 'completed', last_message: 'Implemented.' };
+};
+
+/** A worker that behaves like a Reviewer: judges the worktree's HEAD and the spec revision it was given, and replies with a verdict block. */
+export const reviewer = (verdict = 'pass', overrides = {}) => (request) => {
+  const commit = execFileSync('git', ['-C', request.working_directory, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const specRevision = request.prompt.match(/"spec_revision": "([0-9a-f]+)"/)[1];
+  const block = { verdict, commit, spec_revision: specRevision, defects: [], decision_boundaries: [], drift: [], ...overrides };
+  return { state: 'completed', last_message: `Looks fine.\n<<<GINFLOW_VERDICT\n${JSON.stringify(block)}\nGINFLOW_VERDICT>>>` };
+};

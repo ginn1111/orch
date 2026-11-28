@@ -1,0 +1,70 @@
+// Fake `herdr`: workspaces live in $FAKE_DIR/herdr.json. `worktree create/open` really run git, as Herdr does.
+// $FAKE_DIR/herdr-failures.json is a list of command prefixes (for example "worktree create") that exit 1.
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { argv, parseArgs, readJson, record, writeJson } from './lib.js';
+
+const state = readJson('herdr.json', { workspaces: {}, next: 1 });
+const failures = readJson('herdr-failures.json', []);
+const line = argv.join(' ');
+record('herdr');
+
+const reply = (type, result) => process.stdout.write(JSON.stringify({ id: `cli:${type}`, result: { type, ...result } }) + '\n');
+const fail = (code, message) => {
+  process.stdout.write(JSON.stringify({ error: { code, message } }) + '\n');
+  process.exit(1);
+};
+if (failures.some((prefix) => line.startsWith(prefix))) fail('scripted_failure', line);
+
+const [area, action, ...rest] = argv;
+const { flags, positional } = parseArgs(rest);
+const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' });
+
+function workspaceFor(path, label) {
+  let found = Object.entries(state.workspaces).find(([, w]) => w.path === path);
+  const alreadyOpen = Boolean(found);
+  if (!found) {
+    const id = `w${state.next++}`;
+    state.workspaces[id] = { path, label, tokens: {} };
+    found = [id, state.workspaces[id]];
+  }
+  writeJson('herdr.json', state);
+  return { id: found[0], alreadyOpen, workspace: { workspace_id: found[0], label: found[1].label } };
+}
+
+if (area === 'worktree' && action === 'create') {
+  const [cwd, branch, base, path, label] = ['cwd', 'branch', 'base', 'path', 'label'].map((k) => flags[k]?.[0]);
+  const branchExists = (() => {
+    try {
+      git(cwd, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  git(cwd, 'worktree', 'add', ...(branchExists ? [path, branch] : ['-b', branch, path, base ?? 'HEAD']));
+  const { workspace } = workspaceFor(path, label);
+  reply('worktree_created', { workspace, worktree: { branch, path } });
+} else if (area === 'worktree' && action === 'open') {
+  const path = flags.path?.[0];
+  if (!existsSync(path)) fail('worktree_not_found', path);
+  const { workspace, alreadyOpen } = workspaceFor(path, flags.label?.[0]);
+  reply('worktree_opened', { already_open: alreadyOpen, workspace, worktree: { path } });
+} else if (area === 'workspace' && action === 'report-metadata') {
+  const workspace = state.workspaces[positional[0]];
+  if (!workspace) fail('workspace_not_found', positional[0]);
+  for (const pair of flags.token ?? []) {
+    const [name, ...value] = pair.split('=');
+    workspace.tokens[name] = value.join('=');
+  }
+  writeJson('herdr.json', state);
+  reply('ok', {});
+} else if (area === 'workspace' && action === 'rename') {
+  const workspace = state.workspaces[positional[0]];
+  if (!workspace) fail('workspace_not_found', positional[0]);
+  workspace.label = positional[1];
+  writeJson('herdr.json', state);
+  reply('workspace_info', { workspace: { workspace_id: positional[0], label: positional[1] } });
+} else if (area === 'notification' && action === 'show') {
+  reply('ok', {});
+} else fail('unsupported', `fake herdr: unsupported command: ${line}`);

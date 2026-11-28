@@ -1,0 +1,22 @@
+id = "ginflow.orchestrator"
+name = "Ginflow orchestrator"
+version = "0.1.0"
+min_herdr_version = "0.8.0"
+description = "Turns a Shaped Spec into stacked, reviewed task PRs. Polls Git, CAO, the Plannotator Inbox and GitHub."
+platforms = ["linux", "macos"]
+
+# Long-lived poller: open it once (`herdr plugin pane open --plugin ginflow.orchestrator --entrypoint poller`).
+# Startup hooks run once and exit, so they cannot poll.
+[[panes]]
+id = "poller"
+title = "Ginflow poller"
+placement = "split"
+command = ["node", "bin/watcher.js", "loop"]
+
+# One poll: bind to a key, or call it from a systemd timer / launchd job: `herdr plugin action invoke ginflow.orchestrator.poll`.
+[[actions]]
+id = "poll"
+title = "Ginflow: poll now"
+description = "Run one poll of the Ginflow watcher."
+contexts = ["workspace"]
+command = ["node", "bin/watcher.js", "poll"]

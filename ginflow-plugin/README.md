@@ -1,0 +1,29 @@
+# Ginflow Herdr plugin
+
+Turns a Shaped Spec into reviewed task PRs. Spec: `docs/specs/ginflow-light-orchestrator.md`. Zero runtime dependencies; Node 20+.
+
+Run: `herdr plugin link ginflow-plugin`, then open the `poller` pane (long-lived), or schedule `herdr plugin action invoke ginflow.orchestrator.poll` from a systemd timer or launchd job. Test: `node --test` from the repository root.
+
+Configuration (environment, or `$HERDR_PLUGIN_CONFIG_DIR/config.json`): `GINFLOW_REPO`, `GINFLOW_CAO_URL`, `GINFLOW_INBOX_COMMAND`, `GINFLOW_GITHUB_TOKEN`, `GINFLOW_POLL_INTERVAL`. The token is passed only to `gh` and `git push`.
+
+## Modules (`src/`)
+
+One poll is `poll.js`: hand off, start Tasks, advance each Task, report its state. Each spec module owns one concern; later tickets extend the named module.
+
+| Module | Spec module | Ticket #2 implements | Extended by |
+| --- | --- | --- | --- |
+| `handoff.js` | Handoff detector | shaped commits, Parent Branch, hand off once | |
+| `task-graph.js` | Task Graph reader | frontmatter shape, branch-safe ids | #3 graph rejections |
+| `stacker.js` | Stacker | Task with no dependencies | #5, #6, #9 |
+| `cao.js` | CAO launcher | `advanceStep`: submit, poll by job id, retry | #4, #7 (Scribe) |
+| `verdict.js` | Verdict handler | verdict block, `pass` publishes | #4 loop back, Blocked Run |
+| `publisher.js` | Publisher | push, task PR, `ready_to_merge` | #5, #6, #8, #9 |
+| `status.js` | State provider | EXECUTING, REVIEWING, READY_TO_MERGE, NEED_DECISION | #5, #7, #8 |
+| `herdr.js` | Herdr adapter | worktree workspace, status token and label, notification | |
+| `state.js` | | JSON state file, poll lock | |
+
+Inbox bridge (#4) and manual overrides (#9) are not present yet: add `inbox.js` next to `cao.js` and wire it in `poll.js`.
+
+## Test seam (`testkit/`)
+
+`createWorld()` builds a temp repo with a bare `origin`, fake `gh`/`herdr`/`plannotator` first on `PATH`, and a fake CAO HTTP server (`fake-cao.js`). `world.poll()` runs the watcher once as a real process. Script outcomes with `world.cao.queue(...)` (use `implementer()` and `reviewer(verdict)` from `world.js` to play workers), `world.script('plannotator.json', ...)`, and `world.script('herdr-failures.json', [...])`. Read results with `world.branches()`, `originRefs()`, `worktrees()`, `workspaces()`, `prs()`, `inboxCalls()`, `ghCalls()`, `cao.requests`. The world strips every ambient `HERDR_*`, `GH_*`, `GITHUB_*` variable so tests never reach real tools.
