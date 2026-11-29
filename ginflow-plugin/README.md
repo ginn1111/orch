@@ -34,6 +34,15 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 
 Parent Branch drift lives in `drift.js`: fed to the Reviewer prompt and copied from the verdict into the PR body `{{drift}}` section. Task PR merges are not drift: merge commits, squash commits titled `[{slug}/{task}]`, and (while the task branch exists) commits whose `git patch-id` matches a task branch commit, i.e. rebase merges.
 
+Drift is never merged into a Task branch by the orchestrator. When a Task collides with drift (a conflict on its PR, or a Parent Branch that breaks after merging it), resolve it explicitly:
+
+1. Block the Task (`block` action): `ready_to_merge` comes off and its dependents are held.
+2. Answer *fix it manually* in its Inbox thread, then open its worktree with the `attach` action.
+3. In the worktree: `git fetch origin && git merge origin/<parent-branch>`, resolve, `git commit`. A merge never needs a force-push.
+4. The next poll runs the Review Gate again and updates the PR.
+
+If the drift makes the spec itself wrong, answer *narrow the spec* or ask for a Follow-up Spec instead of fixing by hand.
+
 Block and re-run: a request is a line in `requests.jsonl` in the state dir; a Task keeps `task.depHeads` (dependency id → the reviewed head its branch is built on), `task.held` while a Task it is stacked on is not reviewed, phase `refresh` (merge, then `task.resume` = `review` or `implement`), `task.refreshPending` while a dependency conflict is a Blocked Run, and `task.blockSeq`, which makes every Blocked Run a new Inbox message (idempotency key `{commit}#{blockSeq}`). A Blocked Run keeps `task.inboxThreadId`, `task.blocked` (`kind`, `commit`, `messageId`, `cursor`, `findings`) and phase `blocked`; the review loop keeps `task.loop` and `task.defects`. Applying a Human Decision keeps `task.decision` (`choice`, `answers`, `headBefore`) in phase `reconciling` / `manual` / `abandoning`; after the Scribe, `task.specCommit` names the commit whose spec the Task is built and reviewed against (`ctx.specs.ofTask`; before that, the spec at the Task's base, so a stacked Task inherits its dependency's Scribe edits). `abandoned` is final: a dependent Task never leaves WAITING. A merged Task keeps `task.mergedInto`, `task.mergeCommit` and `task.mergedHead`.
 
 ## Test seam (`testkit/`)

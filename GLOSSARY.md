@@ -15,6 +15,10 @@ _Avoid_: Base branch, main, trunk
 The branch a Task's pull request currently merges into: the Parent Branch, or the branch of the one Task it depends on until that Task merges.
 _Avoid_: Base branch, parent
 
+**Drift**:
+Commits on the Parent Branch since the shaped commit that did not come from a Task's pull request. Drift is reported to the Decision Maker and never blocks a Task; resolving a collision with it is always an explicit human action.
+_Avoid_: Divergence, upstream changes
+
 **Parent PR**:
 The pull request from a Parent Branch into `main`. It opens as a draft once every remaining Task has a pull request and becomes ready for review once the Parent Branch contains every remaining Task's reviewed work.
 _Avoid_: Umbrella PR, release PR
