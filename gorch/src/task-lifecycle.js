@@ -14,7 +14,7 @@
 //   - A Task leaving a Human Decision, or re-run, starts a fresh review loop. One whose dependencies' heads still have to be merged
 //     (`refreshPending`, after a dependency conflict) goes through `refresh` first, then resumes.
 import { join } from 'node:path';
-import { BLOCKED_KINDS, blockWithoutPatch, dependencyConflictBlock, humanCommitBlock, sendBlockedRun } from './blocked-run.js';
+import { BLOCKED_KINDS, blockWithoutPatch, dependencyConflictBlock, humanCommitBlock, sendBlockedRun, workerQuestionBlock } from './blocked-run.js';
 import { attemptInbox, CHOICE, DEPENDENCY_ABANDONED_CHOICES } from './inbox.js';
 
 // ---- identity ------------------------------------------------------------------------------------------------------------------------------
@@ -183,6 +183,17 @@ export function recordBlock(ctx, task, { kind, findings, questions = [], maxLoop
   task.phase = 'blocking';
   task.step = null;
   changed(ctx, task, `${kind}; Blocked Run`);
+}
+
+/**
+ * A worker ended its `role` step with `status: question`: the Task stops on a Decision Boundary, its `summary` the question (a Blocked Run,
+ * kind `worker_question`). The step's work is not taken: the Task makes no progress from it. A Scribe's question drops the Human Decision
+ * being applied, so the answer is a new one.
+ */
+export function workerAsked(ctx, task, role, question) {
+  ctx.log(`${taskKey(task)}: the ${role} asked a question`);
+  delete task.decision;
+  block(ctx, task, workerQuestionBlock(role, question || `The ${role} needs a decision and gave no question.`), ctx.git.revParse(task.branch));
 }
 
 /** The dependencies' reviewed heads conflict when merged: a Blocked Run, after which the Task still takes every one of them. */

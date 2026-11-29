@@ -21,7 +21,7 @@ import { createPublisher, renderTemplate } from './publisher.js';
 import { createSpecs } from './spec.js';
 import { blockDependents, followDependencies, pullRequestTarget, startTasks, takePublishedBranch } from './stacker.js';
 import { acquireLock, loadState, saveState } from './state.js';
-import { block, implemented, isDeciding, loopBack, postBlock, publish, reportTaskState, taskKey } from './task-lifecycle.js';
+import { block, implemented, isDeciding, loopBack, postBlock, publish, reportTaskState, taskKey, workerAsked } from './task-lifecycle.js';
 import { readTaskGraph } from './task-graph.js';
 import { decide, parseVerdict } from './verdict.js';
 
@@ -126,6 +126,7 @@ async function review(ctx, task) {
   const commit = ctx.git.revParse(task.branch);
   const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit), { requires: [STEP_FILES.verdict], tab: true });
   if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('reviewer', r)}`);
+  if (r.result.status === 'question') return void workerAsked(ctx, task, 'reviewer', r.result.summary);
   await ctx.refreshToken(); // the Reviewer may have run for a long time; publishing pushes next
   const { specRevision, protocol } = ctx.specs.ofTask(task);
   const verdict = parseVerdict(readFileSync(join(r.dir, STEP_FILES.verdict), 'utf8'));
@@ -147,7 +148,8 @@ async function advanceTask(ctx, task) {
     if (task.phase === 'implement') {
       const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task), { tab: true });
       if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('implementer', r)}`);
-      implemented(ctx, task);
+      if (r.result.status === 'question') workerAsked(ctx, task, 'implementer', r.result.summary);
+      else implemented(ctx, task);
     }
     if (task.phase !== 'review') break;
     await review(ctx, task);
