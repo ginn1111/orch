@@ -127,11 +127,14 @@ describe('resolution: follow-up', () => {
   it('has the Scribe draft a Follow-up Spec for a Task that never started, then abandons it', async () => {
     await abandonA(spec(task('a', null, ['AC-1']), task('b', ['a'], ['AC-2', 'AC-3'])));
     w.cao.queue(scribe);
+    const createdBefore = w.calls('herdr').filter((c) => c.argv[0] === 'workspace' && c.argv[1] === 'create').length;
 
     w.answer(asked('b')[0].id, [CHOICES.followUp]);
     await w.poll();
 
     assert.equal(w.cao.requests.at(-1).agent, 'ginflow-scribe');
+    assert.equal(w.cao.requests.at(-1).session_name, 'auth-refresh/b'); // the Task's own WAITING workspace: no workspace is created for the Scribe
+    assert.equal(w.calls('herdr').filter((c) => c.argv[0] === 'workspace' && c.argv[1] === 'create').length, createdBefore);
     assert.match(w.cao.requests.at(-1).fullPrompt, /Follow-up decision/);
     assert.match(w.git('show', `${branch('b')}:${FOLLOWUP}`), /status: draft/); // the draft stays on b's branch
     assert.match(w.git('show', `${branch('b')}:${SPEC}`), /Deferred/);
