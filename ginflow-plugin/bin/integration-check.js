@@ -47,7 +47,7 @@ if (args.help) {
 const base = loadConfig();
 const cfg = { caoUrl: base.caoUrl, botToken: process.env.GINFLOW_GITHUB_TOKEN ?? base.githubToken, botLogin: process.env.GINFLOW_BOT_LOGIN, sandboxRepo: process.env.GINFLOW_SANDBOX_REPO };
 const botEnv = envWithToken({ githubToken: cfg.botToken });
-const ownEnv = envWithoutToken(); // the maintainer's own `gh` login
+const ownEnv = envWithoutToken(); // the operator's own `gh` login
 
 // ---- prerequisites: nothing is created before they all hold ----------------------------------------------------------
 const inboxProbe = createInbox(base, envWithoutToken());
@@ -62,7 +62,7 @@ if (missing.length > 0) {
   process.exit(2);
 }
 if (args.prereqsOnly) {
-  console.log(`All prerequisites hold: cao-server at ${cfg.caoUrl}, Herdr running, Inbox on, bot ${facts.botLogin}, you ${facts.maintainerLogin}, sandbox ${cfg.sandboxRepo} (default branch ${facts.defaultBranch}).`);
+  console.log(`All prerequisites hold: cao-server at ${cfg.caoUrl}, Herdr running, Inbox on, bot ${facts.botLogin}, you ${facts.operatorLogin}, sandbox ${cfg.sandboxRepo} (default branch ${facts.defaultBranch}).`);
   process.exit(0);
 }
 
@@ -232,7 +232,7 @@ try {
     for (const name of ['A forced escalate posts one Inbox message', 'A re-run does not post the Blocked Run twice', 'A picked-but-unsent answer triggers nothing', 'A sent answer reads as sent']) report.skip(name, 'the Task did not reach review');
   } else await inboxChecks(config, task, commit);
 
-  // 6. The default branch's active rules, read with the maintainer's own gh login. Never a merge.
+  // 6. The default branch's active rules, read with the operator's own gh login. Never a merge.
   await check("The sandbox's default branch requires a pull request, one approval, last-push approval and has no bypass actors", () => {
     const branch = facts.defaultBranch;
     const rules = JSON.parse(run('gh', ['api', `repos/${cfg.sandboxRepo}/rules/branches/${encodeURIComponent(branch)}`], { env: ownEnv }));
@@ -248,7 +248,7 @@ try {
     }
     const { problems, facts: found } = evaluateRules(rules, rulesets);
     ensure(problems.length === 0, problems.join('; '));
-    return `${branch}: ${found.approvals} approval(s), last-push approval, no bypass actors (read as ${facts.maintainerLogin})`;
+    return `${branch}: ${found.approvals} approval(s), last-push approval, no bypass actors (read as ${facts.operatorLogin})`;
   });
 
   for (const { name, mock, real } of responses) {
@@ -317,7 +317,7 @@ async function inboxChecks(config, task, commit) {
   const forcedState = ctx.state.tasks[forcedKey];
   const verdict = { verdict: 'escalate', commit, spec_revision: handoff.specRevision, defects: [], decision_boundaries: [{ question: 'Forced by the integration check: which option should the Task take?', choices: ['Option A', 'Option B'] }] };
   const decision = decide(verdict, { commit, specRevision: handoff.specRevision, loop: 1, maxLoops: workflowLoops() });
-  startBlockedRun(ctx, forcedState, { ...decision, commit, specRevision: handoff.specRevision, title: 'Add the integration check file', maxLoops: workflowLoops() });
+  startBlockedRun(ctx, forcedState, { ...decision, maxLoops: workflowLoops() }, { commit, specRevision: handoff.specRevision, title: 'Add the integration check file' });
   const pending = structuredClone(forcedState.pendingBlock);
   let threadId = null;
   let firstMessage = null;

@@ -38,7 +38,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 6. As a spec author, I want to declare a Task Graph in the spec frontmatter, with each Task's stable ID, title, dependencies, and the acceptance criteria it owns, so that the work splits into separately reviewable pieces.
 7. As a spec author, I want each acceptance criterion to belong to exactly one Task, so that nothing is built twice or forgotten.
 8. As a spec author, I want a Task Graph with an unknown dependency, a cycle, or a criterion owned by no Task or by several to start nothing, so that a malformed spec never produces partial work.
-9. As a spec author, I want Herdr to show why a Task Graph was rejected, as a notification and a status label, so that I can fix the spec.
+9. As a spec author, I want Herdr to show why a Task Graph was rejected, as a notification and a status label on a workspace of its own (`{spec} [REJECTED]`), so that I can fix the spec.
 10. As a spec author, I want one Allowed File Scope for the whole spec, with no per-Task scope, so that shaping stays light.
 11. As a spec author, I want the plugin to read every document from the Parent Branch at the shaped commit, so that execution uses exactly what I approved.
 
@@ -175,7 +175,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 
 ### Plugin modules
 
-- **Handoff detector.** Finds commits that set a spec to `shaped` and treats the branch carrying each one as its Parent Branch. Each shaped commit hands off once: task branches and any branch that only contains an already handed-off shaped commit are ignored.
+- **Handoff detector.** Finds commits that set a spec to `shaped` and treats the branch carrying each one as its Parent Branch. Each shaped commit hands off once: task branches and any branch that only contains an already handed-off shaped commit are ignored. A spec whose shaped commit is carried only by the default branch is rejected, like a malformed Task Graph: shaping never happens on `main`.
 - **Task Graph reader.** A deep, side-effect-free module. Input: the spec's frontmatter at the shaped commit. Output: the validated Tasks, or a rejection reason. It rejects:
   - unknown dependencies;
   - cycles;
@@ -230,9 +230,10 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   - one question per open Decision Boundary; or, for `loops_exhausted` or a merge conflict, the defects or conflicting branches, with the choices *narrow the spec*, *fix it manually*, and *abandon*;
   - the patch `{base}...HEAD` as a fenced `diff` block in the message body, omitted when the dependency merge never produced a base;
   - an idempotency key built from the spec revision, the task ID, and the commit.
-- **Deciding when to act**: the plugin reads the thread from its last cursor. It acts when no question in the latest Blocked Run message is still open, and at most once per answered message.
+- **Deciding when to act**: the plugin reads the thread from its last cursor (`after`, starting from the cursor `send_message` returned), always asking for the Blocked Run message itself (`message_id`), so an answer to it given later is still read. It acts when no question in the latest Blocked Run message is still open, and at most once per answered message.
 - **Applying a decision**:
   - *clarify or narrow*: the Scribe updates the spec on the Task branch, and the Task restarts at implementation;
+  - the Scribe's commit may change only files under `docs/shaped/`, must leave the current spec a valid Task Graph that still holds this Task, and any other spec it writes must stay `status: draft`. A commit that breaks this is reset and the Scribe runs again; after three, the Task becomes a Blocked Run of kind `scribe_failed`, with no patch;
   - *add scope*: the Scribe records the deferred work in the current spec on the Task branch and writes a draft Follow-up Spec; the Task restarts at implementation without that work. The Follow-up Spec runs only after a human copies it onto its own shaping branch and marks it `shaped` there;
   - *fix manually*: the human commits in the worktree, and the Review Gate runs again;
   - *abandon*: the plugin resolves the thread, removes the worktree, and deletes the unpublished branch.
@@ -240,9 +241,10 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   - base: the Parent Branch (no dependencies), the dependency's branch (one dependency), or the Parent Branch with `Merge after: <PR URLs>` in the body (several dependencies);
   - `ready_to_merge` applies only to a reviewed head under the current Shaped Spec.
 - **Parent PR**:
-  - opened once per spec, as a draft, from the Parent Branch into `main`, after every Task that was not abandoned has an open `ready_to_merge` PR;
+  - opened once per spec, as a draft, from the Parent Branch into `main`, after every Task that was not abandoned has an open `ready_to_merge` PR, or one a human already merged;
   - its body lists every task PR;
-  - the plugin marks it ready for review once the Parent Branch contains every remaining Task's latest reviewed head. Checking containment, not PR merge states, also covers a stacked task PR merged into its dependency's branch.
+  - the plugin marks it ready for review once the Parent Branch contains every remaining Task's latest reviewed head. Checking containment, not PR merge states, also covers a stacked task PR merged into its dependency's branch. A task PR squash- or rebase-merged at its reviewed head counts once the commit GitHub's merge made (`mergeCommit`) is in the Parent Branch;
+  - its state is shown in a Herdr workspace of its own per spec (`{slug} [PARENT_PR_DRAFT]`, then `[PARENT_PR_READY]`).
 
 ### Deployment and permissions
 

@@ -1,6 +1,7 @@
 // Inbox bridge: the only module that talks to the Plannotator Inbox, always through the operator's configured Inbox command
 // (`ssh <host> plannotator`, or the local `plannotator`): `<command> inbox call <action> -` with the action's JSON on stdin.
-// Exit 0 = ok (one JSON value on stdout), 1 = refused or Inbox off, anything else (SSH's 255, a timeout, no such command) = unreachable.
+// Exit 0 = ok (one JSON value on stdout), 1 = refused or Inbox off, 2 = bad usage (refused: retrying the same call cannot help),
+// anything else (SSH's 255, a timeout, no such command) = unreachable.
 // Callers treat every InboxError the same way: change no Task state for that call and retry on the next poll.
 //
 // `createInbox(config, env)` gives `{ call(action, payload), postBlockedRun(request) }`;
@@ -101,6 +102,7 @@ export function createInbox(config, env) {
       const r = spawnSync(cmd, [...head, 'inbox', 'call', action, '-'], { input: JSON.stringify(payload), env, encoding: 'utf8', timeout: CALL_TIMEOUT_MS });
       if (r.error) throw new InboxUnreachable(`Inbox command ${cmd}: ${r.error.message}`);
       if (r.status === 1) throw new InboxRefused(`Inbox refused ${action}: ${(r.stderr || r.stdout).trim()}`);
+      if (r.status === 2) throw new InboxRefused(`Inbox rejected ${action} as bad usage: ${(r.stderr || r.stdout).trim()}`);
       if (r.status !== 0) throw new InboxUnreachable(`Inbox unreachable (${cmd} exited ${r.status ?? r.signal}) during ${action}`);
       try {
         return JSON.parse(r.stdout);
@@ -111,13 +113,13 @@ export function createInbox(config, env) {
     /**
      * Post one Blocked Run to its Task's thread `ginflow/{slug}/{task_id}`. Safe to repeat: the idempotency key is
      * (spec revision, task ID, commit), so a send that landed before its connection dropped is not posted twice.
-     * @returns {{ threadId: string, messageId: string }}
+     * @returns {{ threadId: string, messageId: string, cursor: string | null }} `cursor` marks the thread as of this message (read it back with `after`)
      */
     postBlockedRun({ slug, taskId, specRevision, commit, ...message }) { // `commit` only builds the idempotency key; the patch comes in `message.patch`
       const { subject, body } = renderBlockedRun({ slug, taskId, ...message });
       const reply = inbox.call('send_message', { thread: threadName(slug, taskId), subject, body, idempotency_key: idempotencyKey({ specRevision, taskId, commit }) });
       if (!reply?.message_id || !reply?.thread_id) throw new InboxRefused('Inbox send_message did not return a message and thread id');
-      return { threadId: reply.thread_id, messageId: reply.message_id };
+      return { threadId: reply.thread_id, messageId: reply.message_id, cursor: reply.cursor ?? null };
     },
   };
   return inbox;

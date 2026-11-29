@@ -28,7 +28,7 @@ A separate spec for work discovered during a decision that adds scope beyond the
 _Avoid_: Spec amendment, scope update
 
 **Blocked Run**:
-A Task's run that stopped on a Decision Boundary, a dependency merge conflict, or exhausted review loops. It stays off GitHub until a Decision Maker resolves it.
+A Task's run that stopped on a Decision Boundary, a dependency merge conflict, exhausted review loops, a Scribe that could not record a Human Decision, or a change requested to published work. It stays off GitHub until a Decision Maker resolves it.
 _Avoid_: Failed PR, draft PR
 
 **Review Verdict**:

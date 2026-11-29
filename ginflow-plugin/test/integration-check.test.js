@@ -12,7 +12,7 @@ const cfg = { caoUrl: 'http://cao', botToken: 't', sandboxRepo: 'bot/sandbox' };
 const repoJson = JSON.stringify({ nameWithOwner: 'bot/sandbox', defaultBranchRef: { name: 'main' }, viewerPermission: 'WRITE' });
 const goodIo = (over = {}) => ({
   fetch: async () => ({ status: 404 }),
-  run: (cmd, args, { token } = {}) => (cmd === 'herdr' ? 'status: running\nversion: 1' : args[0] === 'repo' ? repoJson : token ? 'ginflow-bot\n' : 'maintainer\n'),
+  run: (cmd, args, { token } = {}) => (cmd === 'herdr' ? 'status: running\nversion: 1' : args[0] === 'repo' ? repoJson : token ? 'ginflow-bot\n' : 'operator\n'),
   inboxCall: () => ({ threads: [] }),
   ...over,
 });
@@ -21,7 +21,7 @@ describe('prerequisites', () => {
   it('passes when everything is there', async () => {
     const { missing, facts } = await checkPrerequisites(cfg, goodIo());
     assert.deepEqual(missing, []);
-    assert.deepEqual(facts, { botLogin: 'ginflow-bot', maintainerLogin: 'maintainer', defaultBranch: 'main' });
+    assert.deepEqual(facts, { botLogin: 'ginflow-bot', operatorLogin: 'operator', defaultBranch: 'main' });
   });
 
   it('lists every missing prerequisite, in one go', async () => {
@@ -46,7 +46,7 @@ describe('prerequisites', () => {
     assert.match(missing[0].message, /not usable/);
   });
 
-  it('refuses to run when the maintainer login is the bot, a wrong bot, or the bot cannot write', async () => {
+  it('refuses to run when the operator login is the bot, a wrong bot, or the bot cannot write', async () => {
     assert.match((await checkPrerequisites(cfg, goodIo({ run: (c, a) => (c === 'herdr' ? 'status: running' : 'same') }))).missing[0].message, /same account/);
     assert.match((await checkPrerequisites({ ...cfg, botLogin: 'other' }, goodIo())).missing[0].message, /not other/);
     const readOnly = goodIo({ run: (c, a, o) => (c === 'herdr' ? 'status: running' : a[0] === 'repo' ? repoJson.replace('WRITE', 'READ') : o?.token ? 'bot' : 'me') });

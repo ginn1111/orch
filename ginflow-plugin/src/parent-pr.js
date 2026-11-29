@@ -1,8 +1,10 @@
-// Parent PR: opens one draft PR from the Parent Branch into the default branch once every remaining Task (not abandoned) has passed review,
-// then marks it ready for review once origin's Parent Branch contains every remaining Task's latest reviewed head.
-// Containment is asked of Git, not inferred from PR states: a stacked Task's PR merged into its dependency's branch only counts once that
-// branch itself reached the Parent Branch. The plugin never merges or approves anything; a human does.
-import { hasPassedReview, taskKey } from './stacker.js';
+// Parent PR: opens one draft PR from the Parent Branch into the default branch once every remaining Task (not abandoned) has passed review
+// (an open `ready_to_merge` PR, or one a human already merged), then marks it ready for review once origin's Parent Branch contains every
+// remaining Task's latest reviewed head. Containment is asked of Git, not inferred from PR states: a stacked Task's PR merged into its
+// dependency's branch only counts once that branch itself reached the Parent Branch. A task PR squash- or rebase-merged at its reviewed head
+// counts through the commit GitHub's merge made (`task.mergeCommit`). The plugin never merges or approves anything; a human does.
+import { hasPassedReview } from './phase.js';
+import { taskKey } from './stacker.js';
 import { readTaskGraph } from './task-graph.js';
 
 const parentPrBody = ({ handoff, spec, entries, base }) =>
@@ -18,18 +20,12 @@ Opened as a draft by the Ginflow orchestrator once every remaining Task had a re
 
 /** Open and advance this spec's Parent PR. Safe to repeat every poll. */
 export function syncParentPr(ctx, handoff) {
-  if (handoff.rejected || handoff.parentPr?.ready || handoff.parentPr?.skipped || handoff.parentPr?.closed) return;
+  if (handoff.rejected || handoff.parentPr?.ready || handoff.parentPr?.closed) return;
   const { spec } = readTaskGraph(ctx.g.show(handoff.commit, handoff.path));
   const entries = spec.tasks.map((def) => ({ def, task: ctx.state.tasks[taskKey(handoff.slug, def.id)] })).filter(({ task }) => task?.phase !== 'abandoned');
   if (entries.length === 0 || !entries.every(({ task }) => hasPassedReview(task))) return;
 
   const base = ctx.config.defaultBranch;
-  if (handoff.parentBranch === base) {
-    handoff.parentPr = { skipped: `the Parent Branch is ${base}` };
-    ctx.save();
-    ctx.log(`${handoff.slug}: no Parent PR, the Parent Branch is ${base}`);
-    return;
-  }
   const originRef = ctx.publisher.syncParentBranch(handoff.parentBranch);
 
   if (!handoff.parentPr) {
@@ -50,7 +46,8 @@ export function syncParentPr(ctx, handoff) {
     if (handoff.parentPr.ready || handoff.parentPr.closed) return;
   }
 
-  const contained = entries.every(({ task }) => task.reviewedCommit && ctx.g.try('merge-base', '--is-ancestor', task.reviewedCommit, originRef) !== null);
+  const contains = (rev) => ctx.g.try('merge-base', '--is-ancestor', rev, originRef) !== null;
+  const contained = entries.every(({ task }) => task.reviewedCommit && (contains(task.reviewedCommit) || (task.mergeCommit && task.mergedHead === task.reviewedCommit && contains(task.mergeCommit))));
   if (!contained) return;
   ctx.publisher.markParentPRReady(handoff.parentPr.number);
   handoff.parentPr.ready = true;

@@ -48,14 +48,37 @@ async function blockedThenAnswered(choice, { sent = true } = {}) {
 }
 
 describe('reading the thread', () => {
-  it('reads the whole thread and does nothing while the question is open', async () => {
+  it('reads the thread from the cursor the send returned, with the Blocked Run message in full, and does nothing while the question is open', async () => {
     await blockedThenAnswered(null);
     await w.poll();
 
     assert.equal(reads().length, 1);
-    assert.deepEqual(reads()[0].stdin, { thread_id: 'thr_1', format: 'full' });
+    assert.deepEqual(reads()[0].stdin, { thread_id: 'thr_1', message_id: 'msg_1', after: 'cur_msg_1', format: 'full' });
     assert.equal(state(), 'NEED_DECISION');
     assert.equal(w.cao.requests.length, 2);
+  });
+
+  it('still sees an answer given after the cursor moved past the Blocked Run message', async () => {
+    await blockedThenAnswered(null);
+    w.script('plannotator.json', { responses: { read_thread: { thread: { messages: [], open_questions: [] }, cursor: 'cur_later' } } });
+    await w.poll();
+    w.script('plannotator.json', {});
+    w.answer('msg_1', [CHOICES.abandon]);
+    await w.poll();
+
+    assert.equal(reads().at(-1).stdin.after, 'cur_later');
+    assert.ok(!w.branches().includes(BRANCH), 'the answer to the Blocked Run message was applied');
+  });
+
+  it('treats exit 2 (bad usage) as refused, not as an unreachable Inbox, and changes nothing', async () => {
+    await blockedThenAnswered(CHOICES.abandon);
+    w.script('plannotator.json', { badUsage: true });
+    const { output } = await w.poll();
+
+    assert.match(output, /bad usage/);
+    assert.doesNotMatch(output, /unreachable/);
+    assert.equal(state(), 'NEED_DECISION');
+    assert.ok(w.branches().includes(BRANCH));
   });
 
   it('triggers nothing for an answer that is picked but not sent', async () => {

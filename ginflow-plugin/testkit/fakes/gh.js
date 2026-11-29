@@ -25,7 +25,7 @@ if (area === 'pr' && action === 'list') {
     process.stderr.write('no such pull request\n');
     process.exit(1);
   }
-  out({ number: pr.number, url: pr.url, state: pr.state.toUpperCase(), baseRefName: pr.base, headRefName: pr.head });
+  out({ number: pr.number, url: pr.url, state: pr.state.toUpperCase(), baseRefName: pr.base, headRefName: pr.head, headRefOid: pr.headOid ?? null, mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null });
 } else if (area === 'pr' && action === 'create') {
   const number = state.next++;
   const pr = {

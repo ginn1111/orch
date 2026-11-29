@@ -53,6 +53,29 @@ describe('Parent Branch drift', () => {
     assert.match(w.prs()[0].body, /None/);
   });
 
+  it('does not list a rebase-merged task PR as drift while its branch exists', async () => {
+    w.shape();
+    w.cao.queue({ state: 'running' }); // the Implementer runs while a human rebase-merges another task PR
+    await w.poll();
+    w.git('checkout', '-q', '-b', 'feat/auth-refresh/other', 'shape/auth-refresh');
+    w.commit('feat/auth-refresh/other', 'other.js', 'y\n', 'Other task work');
+    w.git('checkout', '-q', 'shape/auth-refresh');
+    w.git('-c', 'user.name=GitHub', '-c', 'user.email=noreply@github.com', 'cherry-pick', 'feat/auth-refresh/other'); // a rebase merge: same change, new commit
+    w.commit('shape/auth-refresh', 'real.md', 'z\n', 'Direct commit');
+    const job = w.cao.requests.at(-1);
+    w.cao.finish(job.job_id, implementer()({ working_directory: job.working_directory }));
+    let seen;
+    w.cao.queue((req) => {
+      seen = req.prompt;
+      return reviewer('pass')(req);
+    });
+
+    await w.poll();
+
+    assert.match(seen, /Direct commit/);
+    assert.doesNotMatch(seen, /Other task work/);
+  });
+
   it('reports no drift when the Parent Branch has not moved', async () => {
     w.shape();
     w.cao.queue(implementer(), reviewer('pass'));

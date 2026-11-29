@@ -95,8 +95,8 @@ export async function checkPrerequisites(cfg, io) {
     }
   }
   try {
-    facts.maintainerLogin = login(false);
-    if (facts.botLogin && facts.botLogin === facts.maintainerLogin) {
+    facts.operatorLogin = login(false);
+    if (facts.botLogin && facts.botLogin === facts.operatorLogin) {
       need('gh login', `your own gh login and the bot token are the same account (${facts.botLogin}). The rules check needs your own login and the pull requests the bot's.`);
     }
   } catch (error) {

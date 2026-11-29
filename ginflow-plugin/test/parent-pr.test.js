@@ -147,6 +147,17 @@ describe('marking the Parent PR ready', () => {
     assert.equal(createdParentPrs().length, 1);
   });
 
+  for (const method of ['squash', 'rebase']) {
+    it(`marks it ready once a human ${method}-merged the task PR at its reviewed head`, async () => {
+      await draftOpen();
+      w.mergeOnGithub(prFor(API).number, { method });
+      await w.poll();
+
+      assert.equal(w.parentPrs()[0].draft, false);
+      assert.equal(w.parentWorkspace().tokens.state, 'PARENT_PR_READY');
+    });
+  }
+
   it('is not fooled by a task PR marked merged whose work never reached the Parent Branch', async () => {
     await draftOpen();
     w.mergePr(prFor(API).number); // GitHub says merged, but origin's Parent Branch has not moved

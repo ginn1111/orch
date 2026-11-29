@@ -1,6 +1,6 @@
 // Fake CAO HTTP server: POST /terminals/run-step and GET /handoff-results/{job_id}.
 // Outcomes are queued per POST: { state: 'completed', last_message } | { state: 'error', error_message } | { state: 'running' },
-// or a function (request body) => outcome, so a test can play the worker (commit in the worktree, echo the commit in a verdict).
+// or a function (request body) => outcome, so a test can play the agent (commit in the worktree, echo the commit in a verdict).
 // A `running` step keeps its POST open like a real long step; `finish()` settles it.
 import { createServer } from 'node:http';
 
@@ -35,7 +35,7 @@ export async function startFakeCao() {
       jobs.set(body.job_id, outcome);
       if (outcome.state === 'running') return void held.set(body.job_id, res);
       if (outcome.state === 'error') {
-        return send(res, 502, { detail: { message: outcome.error_message ?? 'worker crashed', kind: 'error', terminal_id: 't1' } });
+        return send(res, 502, { detail: { message: outcome.error_message ?? 'agent crashed', kind: 'error', terminal_id: 't1' } });
       }
       return send(res, 200, { terminal_id: 't1', last_message: outcome.last_message, status: 'completed', torn_down: true });
     }
@@ -58,7 +58,7 @@ export async function startFakeCao() {
     gets,
     /** Queue outcomes for the next run-step POSTs. */
     queue: (...outcomes) => queue.push(...outcomes),
-    /** Settle a running job, as CAO does when the worker ends. */
+    /** Settle a running job, as CAO does when the agent run ends. */
     finish(jobId, outcome) {
       jobs.set(jobId, outcome);
       held.get(jobId)?.end();

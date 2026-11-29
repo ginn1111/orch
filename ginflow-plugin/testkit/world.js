@@ -147,26 +147,37 @@ export async function createWorld() {
     prs: () => readFake('gh.json', { prs: [] }).prs.filter((pr) => pr.head.startsWith('feat/')),
     /** PRs from a Parent Branch (any head that is not a task branch). */
     parentPrs: () => readFake('gh.json', { prs: [] }).prs.filter((pr) => !pr.head.startsWith('feat/')),
-    /** A human merges a task PR on GitHub. */
-    mergePr(number) {
+    /** A human merges a task PR on GitHub. `mergeCommit` and `headOid` are what `gh pr view` then reports. */
+    mergePr(number, { mergeCommit, headOid } = {}) {
       const gh = readFake('gh.json', { prs: [] });
-      gh.prs.find((pr) => pr.number === number).state = 'merged';
+      Object.assign(gh.prs.find((pr) => pr.number === number), { state: 'merged', mergeCommit, headOid });
       writeFileSync(join(dirs.fake, 'gh.json'), JSON.stringify(gh));
     },
     /**
-     * A human merges a task PR on GitHub for real: the PR is marked merged and its head is merged (`--no-ff`) into its base on origin,
-     * as GitHub's merge button does. Origin's branch moves; the operator's local branches do not.
+     * A human merges a task PR on GitHub for real, as GitHub's button does with `method`: `merge` (`--no-ff`), `squash` (one new commit) or
+     * `rebase` (the head's commits replayed onto the base). Origin's branch moves; the operator's local branches do not.
      */
-    mergeOnGithub(number) {
+    mergeOnGithub(number, { method = 'merge' } = {}) {
       const pr = readFake('gh.json', { prs: [] }).prs.find((p) => p.number === number);
       const clone = join(root, `merge-${number}`);
-      const run = (...args) => execFileSync('git', ['-C', clone, ...args], { encoding: 'utf8', env: gitEnv });
+      const run = (...args) => execFileSync('git', ['-C', clone, ...args], { encoding: 'utf8', env: gitEnv }).trim();
       execFileSync('git', ['clone', '-q', dirs.origin, clone], { env: gitEnv });
       run('checkout', '-q', pr.base);
-      run('merge', '-q', '--no-ff', '-m', `Merge PR #${number}`, `origin/${pr.head}`);
+      const headOid = run('rev-parse', `origin/${pr.head}`);
+      if (method === 'squash') {
+        run('merge', '-q', '--squash', `origin/${pr.head}`);
+        run('commit', '-q', '-m', `${pr.title} (#${number})`);
+      } else if (method === 'rebase') {
+        // GitHub rewrites every commit (new committer) even when the base has not moved.
+        run('checkout', '-q', '-B', 'rebased', `origin/${pr.head}`);
+        execFileSync('git', ['-C', clone, 'rebase', '-q', '--force-rebase', '--onto', pr.base, run('merge-base', pr.base, `origin/${pr.head}`)], { env: { ...gitEnv, GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: 'noreply@github.com' } });
+        run('checkout', '-q', pr.base);
+        run('merge', '-q', '--ff-only', 'rebased');
+      } else run('merge', '-q', '--no-ff', '-m', `Merge PR #${number}`, `origin/${pr.head}`);
+      const mergeCommit = run('rev-parse', 'HEAD');
       run('push', '-q', 'origin', pr.base);
       rmSync(clone, { recursive: true, force: true });
-      world.mergePr(number);
+      world.mergePr(number, { mergeCommit, headOid });
     },
     inboxCalls: () => world.calls('plannotator'),
     /** Messages the Inbox holds (one per idempotency key). */
@@ -200,7 +211,7 @@ export async function createWorld() {
   return world;
 }
 
-/** A worker that behaves like an Implementer: commits a file in the Task's worktree, then replies. */
+/** An agent run that behaves like an Implementer: commits a file in the Task's worktree, then replies. */
 export const implementer = (file = 'src/refresh.js') => (request) => {
   const dir = request.working_directory;
   mkdirSync(join(dir, dirname(file)), { recursive: true });
@@ -210,7 +221,7 @@ export const implementer = (file = 'src/refresh.js') => (request) => {
   return { state: 'completed', last_message: 'Implemented.' };
 };
 
-/** A worker that behaves like a Reviewer: judges the worktree's HEAD and the spec revision it was given, and replies with a verdict block. */
+/** An agent run that behaves like a Reviewer: judges the worktree's HEAD and the spec revision it was given, and replies with a verdict block. */
 export const reviewer = (verdict = 'pass', overrides = {}) => (request) => {
   const commit = execFileSync('git', ['-C', request.working_directory, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const specRevision = request.prompt.match(/"spec_revision": "([0-9a-f]+)"/)[1];

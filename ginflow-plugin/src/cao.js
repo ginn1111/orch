@@ -1,4 +1,4 @@
-// CAO launcher: one worker run = one `POST /terminals/run-step`; later polls read `GET /handoff-results/{job_id}`.
+// CAO launcher: one agent run (an Implementer, Reviewer or Scribe step) = one `POST /terminals/run-step`; later polls read `GET /handoff-results/{job_id}`.
 // Never CAO's MCP `assign` or `use_worktree`. The plugin never sends environment variables to CAO.
 import { randomUUID } from 'node:crypto';
 
@@ -53,6 +53,9 @@ export function createCao(config) {
 }
 
 export const newJobId = () => randomUUID().replaceAll('-', '');
+
+/** One log line for a step that has not completed: `implementer running`, `reviewer error: ...`. */
+export const describeStep = (role, r) => `${role} ${r.status}${r.error ? `: ${r.error}` : ''}`;
 
 /**
  * Advance one Task's current step for `role`. A step still running is never started twice; a failed step, or a job CAO no longer knows,

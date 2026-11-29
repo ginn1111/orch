@@ -13,13 +13,18 @@ const steps = (ctx, task) => [
 /** Run the cleanup steps still pending for a merged Task. */
 export const cleanUpMerged = (ctx, task) => void cleanUp(ctx, task, steps(ctx, task), 'cleanup after merge');
 
-/** For a published Task: has a human merged its PR? If so the Task becomes `merged` and records the branch the PR merged into. */
+/**
+ * For a published Task: has a human merged its PR? If so the Task becomes `merged` and records the branch the PR merged into, the commit
+ * GitHub's merge made (`mergeCommit`: a merge, squash or the last rebased commit) and the head that was merged (`mergedHead`).
+ */
 export function watchMerge(ctx, task) {
   if (!task.prNumber) return;
   const pr = ctx.publisher.prInfo(task.prNumber);
   if (pr.state !== 'MERGED') return;
   task.phase = 'merged';
   task.mergedInto = pr.baseRefName;
+  task.mergeCommit = pr.mergeCommit?.oid ?? null;
+  task.mergedHead = pr.headRefOid ?? null;
   task.cleanup = {};
   ctx.save();
   ctx.log(`${task.slug}/${task.taskId}: PR merged into ${pr.baseRefName}`);

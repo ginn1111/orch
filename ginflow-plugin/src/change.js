@@ -2,7 +2,7 @@
 //   Requests   the `block` and `rerun` keybinding actions only append a request (`requests.jsonl` in the state dir); the next poll applies it,
 //              so an action never races the poll that owns the state file.
 //   Block      a published Task: `ready_to_merge` off, a question in its Inbox thread. The Task stops being `published`, so every Task stacked on it
-//              (directly or further down) is HELD: no worker runs, `ready_to_merge` is off, the state shows WAITING.
+//              (directly or further down) is HELD: no agent step runs, `ready_to_merge` is off, the state shows WAITING.
 //   Refresh    once every dependency of a held Task is reviewed again, the dependencies' reviewed heads are merged into the Task's branch (a merge,
 //              never a rebase, so the pushed branch only ever moves forward), that head becomes the Task's new base, and its Review Gate runs again.
 //              A conflict makes the Task a Blocked Run (`dependency_conflict`).
@@ -10,9 +10,10 @@
 // `task.depHeads` (dependency task id -> reviewed head the Task is built on) tells a changed dependency from an unchanged one.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { startBlockedRun } from './blocked-run.js';
+import { dependencyConflictBlock, nextBlockSeq, startBlockedRun } from './blocked-run.js';
 import { focusedTask } from './attach.js';
 import { CHOICES } from './inbox.js';
+import { BLOCKABLE_PHASES, GATED_PHASES, hasReviewedHead, RERUNNABLE_PHASES, restartReviewLoop } from './phase.js';
 import { mergeReviewedHeads, taskKey } from './stacker.js';
 import { loadState } from './state.js';
 import { readTaskGraph } from './task-graph.js';
@@ -22,17 +23,13 @@ import { readTaskGraph } from './task-graph.js';
 const REQUESTS = 'requests.jsonl';
 const CLAIMED = 'requests.processing.jsonl';
 
-/** Phases the actions apply to. */
-export const BLOCKABLE = new Set(['published']);
-export const RERUNNABLE = new Set(['implement', 'review', 'published', 'refresh', 'blocking', 'blocked', 'reconciling', 'manual']);
-
 /** Why `action` cannot be applied to `task` now, or null. */
 export const requestProblem = (action, task) => {
   const key = taskKey(task.slug, task.taskId);
-  if (action === 'block') return BLOCKABLE.has(task.phase) ? null : `${key} is ${task.phase}: only a published Task can be blocked`;
+  if (action === 'block') return BLOCKABLE_PHASES.has(task.phase) ? null : `${key} is ${task.phase}: only a published Task can be blocked`;
   if (action === 'rerun') {
-    if (task.step) return `${key} has a ${task.step.role} step running: wait for it to finish, then re-run`; // a second worker would share its worktree
-    return RERUNNABLE.has(task.phase) && task.base ? null : `${key} is ${task.phase}${task.base ? '' : ' with no base yet'}: it cannot be re-run`;
+    if (task.step) return `${key} has a ${task.step.role} step running: wait for it to finish, then re-run`; // a second step would share its worktree
+    return RERUNNABLE_PHASES.has(task.phase) && task.base ? null : `${key} is ${task.phase}${task.base ? '' : ' with no base yet'}: it cannot be re-run`;
   }
   return `unknown action ${action}`;
 };
@@ -78,16 +75,18 @@ export function applyRequests(ctx, { specContext }) {
 export function blockPublished(ctx, task, { specContext }) {
   const { specRevision, def } = specContext(ctx, task);
   ctx.publisher.removeReadyLabel(task.prNumber);
-  task.blockSeq = (task.blockSeq ?? 0) + 1; // a second block of the same head is a new question, never the first one's answer
-  startBlockedRun(ctx, task, {
-    kind: 'change_requested',
-    findings: [`Published as ${task.prUrl} at ${task.reviewedCommit}.`],
-    questions: [{ prompt: `What should change in the published work of Task ${task.taskId} (${def.title})? Describe it in your answer, or choose how to go on.`, choices: [CHOICES.narrow, CHOICES.manual, CHOICES.abandon] }],
-    commit: task.reviewedCommit,
-    specRevision,
-    title: def.title,
-    published: true,
-  });
+  nextBlockSeq(task); // a second block of the same head is a new question, never the first one's answer
+  startBlockedRun(
+    ctx,
+    task,
+    {
+      kind: 'change_requested',
+      findings: [`Published as ${task.prUrl} at ${task.reviewedCommit}.`],
+      questions: [{ prompt: `What should change in the published work of Task ${task.taskId} (${def.title})? Describe it in your answer, or choose how to go on.`, choices: [CHOICES.narrow, CHOICES.manual, CHOICES.abandon] }],
+      published: true,
+    },
+    { commit: task.reviewedCommit, specRevision, title: def.title },
+  );
   ctx.log(`${taskKey(task.slug, task.taskId)}: change requested; ready_to_merge removed, Tasks stacked on it are held`);
 }
 
@@ -95,9 +94,8 @@ export function blockPublished(ctx, task, { specContext }) {
 export function rerunTask(ctx, task) {
   if (task.phase === 'published' && task.prNumber) ctx.publisher.removeReadyLabel(task.prNumber);
   for (const field of ['blocked', 'pendingBlock', 'decision', 'resume', 'held', 'refreshPending']) delete task[field];
-  task.blockSeq = (task.blockSeq ?? 0) + 1; // a later Blocked Run at the same commit is a new message, never the old one
-  task.loop = 1;
-  task.defects = [];
+  nextBlockSeq(task); // a later Blocked Run at the same commit is a new message, never the old one
+  restartReviewLoop(task);
   task.step = null;
   task.phase = 'implement';
   ctx.save();
@@ -105,10 +103,6 @@ export function rerunTask(ctx, task) {
 }
 
 // ---- holding and refreshing dependents ----------------------------------------------------------------------------------------------------
-
-/** Phases a hold or refresh applies to. A Blocked Run, or a Task applying a Human Decision, is left alone: it comes back into one of these. */
-const GATED = new Set(['implement', 'review', 'published', 'refresh']);
-const reviewed = (task) => task?.phase === 'published' || task?.phase === 'merged';
 
 /** The state records of the Tasks this Task depends on, in graph order. */
 function dependenciesOf(ctx, task) {
@@ -121,14 +115,14 @@ function dependenciesOf(ctx, task) {
 export const currentDepHeads = (ctx, task, dependencies = dependenciesOf(ctx, task)) => Object.fromEntries(dependencies.map((d) => [d.taskId, d.reviewedCommit]));
 
 /** A dependency, or one further down the stack, is not reviewed: blocked, being fixed, being reviewed again, abandoned, or itself held. */
-const isHeld = (ctx, task) => dependenciesOf(ctx, task).some((d) => !d || !reviewed(d) || (d.phase === 'published' && isHeld(ctx, d)));
+const isHeld = (ctx, task) => dependenciesOf(ctx, task).some((d) => !d || !hasReviewedHead(d) || (d.phase === 'published' && isHeld(ctx, d)));
 
 /**
  * Hold or release one Task; true while it must not advance in this poll. Released (every dependency reviewed again) it turns into a refresh,
  * unless it never was held and its dependencies' reviewed heads are the ones it is built on.
  */
 export function holdOrRefresh(ctx, task) {
-  if (!GATED.has(task.phase) || !task.depHeads || Object.keys(task.depHeads).length === 0) return false;
+  if (!GATED_PHASES.has(task.phase) || !task.depHeads || Object.keys(task.depHeads).length === 0) return false;
   const key = taskKey(task.slug, task.taskId);
   if (isHeld(ctx, task)) {
     if (!task.held) {
@@ -146,10 +140,7 @@ export function holdOrRefresh(ctx, task) {
   const heads = currentDepHeads(ctx, task);
   if (!task.held && Object.entries(heads).every(([id, head]) => task.depHeads[id] === head)) return false;
   task.resume = task.phase === 'implement' ? 'implement' : 'review';
-  if (task.phase === 'published') {
-    task.loop = 1;
-    task.defects = [];
-  }
+  if (task.phase === 'published') restartReviewLoop(task);
   task.phase = 'refresh';
   if (task.resume === 'review') task.step = null; // a Reviewer step for the old base is not followed
   delete task.held;
@@ -166,19 +157,11 @@ export function refreshTask(ctx, task, { specContext }) {
   if (merged.conflict) {
     const { specRevision, def } = specContext(ctx, task);
     const commit = ctx.g.revParse(task.branch);
-    task.blockSeq = (task.blockSeq ?? 0) + 1;
+    nextBlockSeq(task);
     task.refreshPending = true; // after the decision the Task takes the dependencies' heads again (see decisions.js)
     delete task.resume;
     ctx.log(`${key}: merging ${merged.conflict.branches.join(', ')} conflicts; Blocked Run`);
-    return startBlockedRun(ctx, task, {
-      kind: 'dependency_conflict',
-      findings: [`Conflicting branches: ${merged.conflict.branches.join(', ')}`, `Conflicting files: ${merged.conflict.files.join(', ')}`],
-      questions: [],
-      commit,
-      specRevision,
-      title: def.title,
-      patch: false,
-    });
+    return startBlockedRun(ctx, task, dependencyConflictBlock(merged.conflict), { commit, specRevision, title: def.title });
   }
   task.base = merged.base;
   delete task.refreshPending;

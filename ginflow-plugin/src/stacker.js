@@ -43,33 +43,45 @@ export function ensureTaskWorktree(ctx, { slug, taskId, base, initialState }) {
   }
 }
 
+/** In the Task's worktree, abort a merge that a crash left half done. */
+function abortStaleMerge(ctx, path) {
+  if (ctx.g.try('-C', path, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD') !== null) ctx.g.git('-C', path, 'merge', '--abort');
+}
+
+/**
+ * `git merge --no-ff` `rev` into the worktree's branch. Returns null once merged, or the conflicted files after the merge was aborted.
+ * A failure that is not a content conflict (identity, dirty worktree, ...) throws, so the poll retries it.
+ */
+function mergeInWorktree(ctx, path, message, rev) {
+  const git = (...args) => ctx.g.git('-C', path, ...args);
+  try {
+    git('merge', '--no-ff', '-m', message, rev);
+    return null;
+  } catch (error) {
+    const files = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
+    if (files.length === 0) throw error;
+    git('merge', '--abort');
+    return files;
+  }
+}
+
 /**
  * In the Task's worktree (on its branch at the first dependency's reviewed head), `git merge --no-ff` each other dependency's reviewed head.
  * `dependencies` is `[{ branch, head }]` in graph order. A head already contained in the branch is skipped, so a repeat after a crash is safe.
  * @returns {{ base: string } | { conflict: { branches: string[], files: string[] } }} the merge result, or the conflict after the merge was aborted
  */
 export function mergeDependencies(ctx, { path, branch, dependencies }) {
-  const git = (...args) => ctx.g.git('-C', path, ...args);
-  if (ctx.g.try('-C', path, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD') !== null) git('merge', '--abort'); // a merge left half done by a crash
+  abortStaleMerge(ctx, path);
   const merged = [dependencies[0].branch];
   for (const dependency of dependencies.slice(1)) {
     if (ctx.g.try('-C', path, 'merge-base', '--is-ancestor', dependency.head, 'HEAD') === null) {
-      try {
-        git('merge', '--no-ff', '-m', `Merge ${dependency.branch} into ${branch}`, dependency.head);
-      } catch (error) {
-        const files = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
-        if (files.length === 0) throw error; // not a content conflict (identity, dirty worktree, ...): retried on the next poll
-        git('merge', '--abort');
-        return { conflict: { branches: [...merged, dependency.branch], files } };
-      }
+      const files = mergeInWorktree(ctx, path, `Merge ${dependency.branch} into ${branch}`, dependency.head);
+      if (files) return { conflict: { branches: [...merged, dependency.branch], files } };
     }
     merged.push(dependency.branch);
   }
-  return { base: git('rev-parse', 'HEAD') };
+  return { base: ctx.g.git('-C', path, 'rev-parse', 'HEAD') };
 }
-
-/** A Task has passed review once it is published, and stays reviewed after a human merges it. One held behind a dependency being changed  has not: its head is about to be replaced. */
-export const hasPassedReview = (task) => (task?.phase === 'published' && !task.held) || task?.phase === 'merged';
 
 /** The branch a merged Task's PR landed in, followed through earlier merges of Tasks that were themselves stacked. */
 function liveBranch(ctx, branch) {
@@ -131,8 +143,7 @@ function combineReviewedHeads(ctx, dependencies) {
  * @returns {{ base: string } | { conflict: { branches: string[], files: string[] } }} the merge aborted on a conflict
  */
 export function mergeReviewedHeads(ctx, { path, branch, dependencies }) {
-  const git = (...args) => ctx.g.git('-C', path, ...args);
-  if (ctx.g.try('-C', path, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD') !== null) git('merge', '--abort'); // a merge left half done by a crash
+  abortStaleMerge(ctx, path);
   const combined = combineReviewedHeads(ctx, dependencies);
   if (combined.conflict) {
     // A human who resolved the conflict by hand already merged every head into the branch: their merge is the base.
@@ -143,14 +154,8 @@ export function mergeReviewedHeads(ctx, { path, branch, dependencies }) {
   }
   const { target } = combined;
   if (ctx.g.try('-C', path, 'merge-base', '--is-ancestor', target, 'HEAD') === null) {
-    try {
-      git('merge', '--no-ff', '-m', `Merge ${dependencies.map((d) => d.branch).join(', ')} into ${branch}`, target);
-    } catch (error) {
-      const files = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
-      if (files.length === 0) throw error; // not a content conflict (identity, dirty worktree, ...): retried on the next poll
-      git('merge', '--abort');
-      return { conflict: { branches: [branch, ...dependencies.map((d) => d.branch)], files } };
-    }
+    const files = mergeInWorktree(ctx, path, `Merge ${dependencies.map((d) => d.branch).join(', ')} into ${branch}`, target);
+    if (files) return { conflict: { branches: [branch, ...dependencies.map((d) => d.branch)], files } };
   }
   return { base: target };
 }

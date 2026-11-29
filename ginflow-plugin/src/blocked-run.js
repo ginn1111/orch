@@ -16,12 +16,22 @@ const SUMMARY = {
   change_requested: (task, def) => `A change was requested to the published work of Task ${task.taskId} (${def.title}).`,
 };
 
+/** A Blocked Run with no patch and no Decision Boundary questions (the three standard choices are asked). */
+export const blockWithoutPatch = (kind, findings) => ({ kind, findings, questions: [], patch: false });
+
+/** The Blocked Run for dependency heads that conflict when merged: the merge never produced a base, so there is no patch. */
+export const dependencyConflictBlock = ({ branches, files }) => blockWithoutPatch('dependency_conflict', [`Conflicting branches: ${branches.join(', ')}`, `Conflicting files: ${files.join(', ')}`]);
+
+/** Make the next Blocked Run of this Task a new Inbox message even at the same commit: an answered message's idempotency key is never reused. */
+export function nextBlockSeq(task) {
+  task.blockSeq = (task.blockSeq ?? 0) + 1;
+}
+
 /**
- * Record a Blocked Run for `task` at `commit`. `block` is `{ kind, findings, questions }` (see `decide`);
- * `patch: false` means no patch (a dependency merge that never produced a base).
+ * Record a Blocked Run for `task`. `block` is `{ kind, findings, questions, maxLoops?, patch?, published? }` (see `decide`);
+ * `patch: false` means no patch (a dependency merge that never produced a base). `at` is `{ commit, specRevision, title }`: what was judged.
  */
-export function startBlockedRun(ctx, task, { kind, findings, questions, commit, specRevision, title, maxLoops, patch, published }) {
-  // `task.blockSeq` (set when a Task is blocked, re-run, or refreshed again) keeps a later Blocked Run at the same commit from reusing an answered message's idempotency key.
+export function startBlockedRun(ctx, task, { kind, findings, questions, maxLoops, patch, published }, { commit, specRevision, title }) {
   task.pendingBlock = { kind, findings, questions, commit, keyCommit: task.blockSeq ? `${commit}#${task.blockSeq}` : commit, specRevision, title, maxLoops, patch, published };
   task.phase = 'blocking';
   task.step = null;
@@ -58,7 +68,7 @@ export function postBlockedRun(ctx, task) {
     return false;
   }
   task.inboxThreadId = reply.threadId;
-  task.blocked = { kind: block.kind, commit: block.commit, messageId: reply.messageId, findings: block.findings };
+  task.blocked = { kind: block.kind, commit: block.commit, messageId: reply.messageId, cursor: reply.cursor, findings: block.findings };
   delete task.pendingBlock;
   task.phase = 'blocked';
   ctx.save();

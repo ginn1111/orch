@@ -38,6 +38,13 @@ export function createGit(repo, env, pushEnv = env) {
         return null;
       }
     },
+    /** `git patch-id --stable` of each non-merge commit in `revs` (a `git log` range): Map commit -> patch id. Same change, same id, whatever its parent. */
+    patchIds(...revs) {
+      const patches = run('git', ['log', '-p', '--no-merges', '--format=commit %H', ...revs], { cwd: repo, env });
+      if (!patches) return new Map();
+      const ids = run('git', ['patch-id', '--stable'], { cwd: repo, env, input: `${patches}\n` });
+      return new Map(ids.split('\n').filter(Boolean).map((line) => line.split(' ').reverse()));
+    },
     fetch: (...refspecs) => run('git', [...BOT_CREDENTIALS, 'fetch', '-q', 'origin', ...refspecs], { cwd: repo, env: pushEnv }),
     push: (...refs) => run('git', [...BOT_CREDENTIALS, 'push', 'origin', ...refs], { cwd: repo, env: pushEnv }),
   };

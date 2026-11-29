@@ -1,36 +1,43 @@
 // Human Decisions: reads a Blocked Run's Inbox thread and applies the answer exactly once.
-//   blocked     read_thread each poll; act only when every question of the Blocked Run message is answered AND sent
+//   blocked     read_thread each poll from the thread's last cursor; act only when every question of the Blocked Run message is answered AND sent
 //               (open, picked-but-unsent, skipped or closed questions, and replies that answer nothing, trigger nothing).
 //               Acting flips the phase in one saved step, so one answered message is applied at most once.
 //   reconciling the Scribe runs as a CAO step on the Task branch; its commit is checked, then the Task restarts at implementation.
 //               Whether the answers narrow the work or add scope is the Scribe's call (`.ginflow/prompts/scribe.md`): the plugin
-//               only enforces that a Follow-up Spec stays a draft and the current spec stays a valid Task Graph.
+//               only enforces that the Scribe changes nothing outside `docs/shaped/`, that a Follow-up Spec stays a draft and that the
+//               current spec stays a valid Task Graph. A commit that breaks this is reset; after three, the Task is a Blocked Run (`scribe_failed`).
 //   manual      the human fixes the Task in its worktree (keybinding: `attach.js`); a new commit on the branch runs the Review Gate again.
 //   abandoning  resolve the thread, remove the worktree, delete the unpublished branch; then `abandoned`, which dependents never leave WAITING for.
 // Every Inbox failure changes nothing and is retried on the next poll.
-import { advanceStep } from './cao.js';
-import { startBlockedRun } from './blocked-run.js';
+import { advanceStep, describeStep } from './cao.js';
+import { blockWithoutPatch, nextBlockSeq, startBlockedRun } from './blocked-run.js';
 import { CHOICES, InboxError, questionState } from './inbox.js';
 import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
+import { restartReviewLoop } from './phase.js';
 import { taskKey } from './stacker.js';
 import { reportTaskState } from './status.js';
 import { readTaskGraph } from './task-graph.js';
 import { parseFrontmatter } from './yaml.js';
 
-export const DECISION_PHASES = new Set(['blocked', 'reconciling', 'manual', 'abandoning']);
-
-const norm = (text) => String(text).trim().toLowerCase();
+/** A choice label as matched against the standard choices: case and surrounding space do not count. */
+const normalizeChoice = (text) => String(text).trim().toLowerCase();
 const answerText = (a) => [(a.selected ?? []).join('; '), a.other, a.text, a.note].filter(Boolean).join(' - ');
 
 /**
- * The answered questions of the Task's Blocked Run message, or null while it must not be acted on. The whole thread is read (no `after`
- * window, so a question answered later is still reported) and the message is found by its id. The reply lists every question still
- * waiting (`open_questions`: open, or picked but not sent); the message's own questions come with the message (`thread.messages`), or,
- * in the older reply shape, among `thread.questions`. Only a `sent` answer counts: a skipped or closed question is not an answer.
+ * The answered questions of the Task's Blocked Run message, or null while it must not be acted on. The thread is read from its last cursor
+ * (`after`; the cursor `send_message` returned, then each read's), with the Blocked Run message itself always in full (`message_id`), so an
+ * answer given to it later is still seen. The reply lists every question still waiting (`open_questions`: open, or picked but not sent);
+ * the message's own questions come with the message (`thread.messages`), or, in the older reply shape, among `thread.questions`.
+ * Only a `sent` answer counts: a skipped or closed question is not an answer.
  */
 function readAnswers(ctx, task) {
-  const { thread } = ctx.inbox.call('read_thread', { thread_id: task.inboxThreadId, format: 'full' });
   const id = task.blocked.messageId;
+  const reply = ctx.inbox.call('read_thread', { thread_id: task.inboxThreadId, message_id: id, ...(task.blocked.cursor ? { after: task.blocked.cursor } : {}), format: 'full' });
+  const { thread } = reply;
+  if (reply.cursor && reply.cursor !== task.blocked.cursor) {
+    task.blocked.cursor = reply.cursor;
+    ctx.save();
+  }
   if ((thread?.open_questions ?? []).some((q) => q.message_id === id)) return null;
   const message = (thread?.messages ?? []).find((m) => m.id === id);
   const questions = message?.questions ?? (thread?.questions ?? []).filter((q) => q.message_id === id);
@@ -50,8 +57,8 @@ function checkDecision(ctx, task) {
     return false;
   }
   if (!questions) return false;
-  const picked = questions.flatMap((q) => q.answer.selected ?? []).map(norm);
-  const choice = picked.includes(norm(CHOICES.abandon)) ? 'abandon' : picked.includes(norm(CHOICES.manual)) ? 'manual' : 'reconcile';
+  const picked = questions.flatMap((q) => q.answer.selected ?? []).map(normalizeChoice);
+  const choice = picked.includes(normalizeChoice(CHOICES.abandon)) ? 'abandon' : picked.includes(normalizeChoice(CHOICES.manual)) ? 'manual' : 'reconcile';
   task.decision = {
     messageId: task.blocked.messageId,
     choice,
@@ -97,7 +104,7 @@ const MAX_SCRIBE_ATTEMPTS = 3;
 async function reconcile(ctx, task, { scribeRequest, specContext }) {
   const key = taskKey(task.slug, task.taskId);
   const r = await advanceStep(ctx, task, 'scribe', () => scribeRequest(ctx, task));
-  if (r.status !== 'completed') return void ctx.log(`${key}: scribe ${r.status}${r.error ? `: ${r.error}` : ''}`);
+  if (r.status !== 'completed') return void ctx.log(`${key}: ${describeStep('scribe', r)}`);
   task.step = null;
   const problem = scribeProblem(ctx, task);
   if (problem) {
@@ -110,17 +117,13 @@ async function reconcile(ctx, task, { scribeRequest, specContext }) {
     // The Scribe cannot record the decision: back to a human, as a new Blocked Run at the same commit.
     const { specRevision, def } = specContext(ctx, task);
     const { findings } = task.decision;
-    task.blockSeq = (task.blockSeq ?? 0) + 1;
+    nextBlockSeq(task);
     delete task.decision;
     ctx.log(`${key}: the Scribe's work was dropped ${MAX_SCRIBE_ATTEMPTS} times (${problem}); Blocked Run`);
-    return startBlockedRun(ctx, task, {
-      kind: 'scribe_failed',
-      findings: [...findings, `The Scribe could not record the decision after ${MAX_SCRIBE_ATTEMPTS} tries: ${problem}`],
-      questions: [],
+    return startBlockedRun(ctx, task, blockWithoutPatch('scribe_failed', [...findings, `The Scribe could not record the decision after ${MAX_SCRIBE_ATTEMPTS} tries: ${problem}`]), {
       commit: ctx.g.revParse(task.branch),
       specRevision,
       title: def.title,
-      patch: false,
     });
   }
   if (task.prNumber) {
@@ -133,8 +136,7 @@ async function reconcile(ctx, task, { scribeRequest, specContext }) {
   // The spec on the Task branch now holds the decision: the Task is built and reviewed against it, from a fresh review loop.
   task.specCommit = ctx.g.revParse(task.branch);
   task.base ??= task.decision.headBefore; // a dependency conflict never had a base (its refresh below makes one)
-  task.loop = 1;
-  task.defects = [];
+  restartReviewLoop(task);
   task.phase = 'implement';
   if (task.refreshPending) Object.assign(task, { phase: 'refresh', resume: 'implement' }); // the merge of the dependencies' reviewed heads still has to happen
   delete task.decision;
@@ -149,8 +151,7 @@ function watchManualFix(ctx, task) {
   if (head === headBefore) return;
   // A dependency conflict never had a base: the human's merge commit (the conflict resolved) is the base, or the first dependency's head when they made none.
   task.base ??= ctx.g.lines('rev-list', '--first-parent', '--merges', '--reverse', `${headBefore}..${head}`)[0] ?? headBefore;
-  task.loop = 1;
-  task.defects = [];
+  restartReviewLoop(task);
   task.step = null;
   task.phase = 'review';
   if (task.refreshPending) Object.assign(task, { phase: 'refresh', resume: 'review' }); // the human resolved the conflict: the Task takes the heads (already merged) as its base, then is reviewed

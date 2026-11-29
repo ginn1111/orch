@@ -1,11 +1,11 @@
 // One poll of the watcher: shaped commits -> Tasks -> CAO steps -> verdicts -> PRs. State is derived from Git, CAO and GitHub each time;
 // the state file only holds what cannot be derived. Each Task is isolated: one failure never stops the others.
-import { advanceStep, createCao } from './cao.js';
+import { advanceStep, createCao, describeStep } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
 import { parentBranchDrift, renderDrift } from './drift.js';
-import { postBlockedRun, startBlockedRun } from './blocked-run.js';
+import { dependencyConflictBlock, postBlockedRun, startBlockedRun } from './blocked-run.js';
 import { applyRequests, holdOrRefresh, refreshTask } from './change.js';
-import { advanceDecision, DECISION_PHASES } from './decisions.js';
+import { advanceDecision } from './decisions.js';
 import { createGit } from './git.js';
 import { detectHandoffs } from './handoff.js';
 import { createHerdr } from './herdr.js';
@@ -14,7 +14,8 @@ import { loadProtocol } from './protocol.js';
 import { createPublisher, renderTemplate } from './publisher.js';
 import { acquireLock, loadState, saveState } from './state.js';
 import { cleanUpMerged, watchMerge } from './merge.js';
-import { closeWaitingWorkspace, ensureTaskWorktree, hasPassedReview, mergeDependencies, openWaitingWorkspace, stackedPrBase, taskKey } from './stacker.js';
+import { DECISION_PHASES, hasPassedReview } from './phase.js';
+import { closeWaitingWorkspace, ensureTaskWorktree, mergeDependencies, openWaitingWorkspace, stackedPrBase, taskKey } from './stacker.js';
 import { syncParentPr } from './parent-pr.js';
 import { reportParentPrState, reportTaskState } from './status.js';
 import { criteriaText, readTaskGraph } from './task-graph.js';
@@ -24,30 +25,35 @@ const MAX_DIFF_CHARS = 200_000;
 
 export function createContext(config, log = console.log) {
   const safeEnv = envWithoutToken();
-  const g = createGit(config.repo, safeEnv, envWithToken(config));
+  const git = createGit(config.repo, safeEnv, envWithToken(config));
   const state = loadState(config.stateDir);
   return {
     config,
-    g,
+    g: git,
     state,
     log,
     save: () => saveState(config.stateDir, state),
     herdr: createHerdr(config, safeEnv),
     cao: createCao(config),
     inbox: createInbox(config, safeEnv),
-    publisher: createPublisher(config, g, envWithToken(config)),
+    publisher: createPublisher(config, git, envWithToken(config)),
   };
 }
 
-/** Hand off every new shaped commit and start its Tasks that have no dependencies. */
+/** Hand off every new shaped commit. A spec shaped on the default branch, or with a malformed Task Graph, is rejected: nothing starts. */
 function handOff(ctx) {
   for (const found of detectHandoffs(ctx.g, ctx.state, ctx.config)) {
-    const text = ctx.g.show(found.commit, found.path);
-    const graph = readTaskGraph(text);
+    const graph = readTaskGraph(ctx.g.show(found.commit, found.path));
     const record = { slug: found.slug, parentBranch: found.parentBranch, commit: found.commit, path: found.path };
-    if (!graph.ok) {
-      ctx.log(`rejected ${found.path} at ${found.commit.slice(0, 8)}: ${graph.reason}`);
-      ctx.state.handoffs[found.key] = { ...record, rejected: graph.reason };
+    const rejected =
+      found.parentBranch === ctx.config.defaultBranch
+        ? `it was shaped on ${found.parentBranch}; shape it on a dedicated branch, which becomes its Parent Branch`
+        : graph.ok
+          ? null
+          : graph.reason;
+    if (rejected) {
+      ctx.log(`rejected ${found.path} at ${found.commit.slice(0, 8)}: ${rejected}`);
+      ctx.state.handoffs[found.key] = { ...record, rejected };
       ctx.save();
       continue;
     }
@@ -110,15 +116,7 @@ function startTasks(ctx) {
             record.refreshPending = true; // after the decision the Task still takes every dependency's reviewed head
             ctx.state.tasks[key] = record;
             ctx.log(`${key}: merging ${merged.conflict.branches.join(', ')} conflicts; Blocked Run`);
-            startBlockedRun(ctx, record, {
-              kind: 'dependency_conflict',
-              findings: [`Conflicting branches: ${merged.conflict.branches.join(', ')}`, `Conflicting files: ${merged.conflict.files.join(', ')}`],
-              questions: [],
-              commit: start,
-              specRevision: handoff.specRevision,
-              title: task.title,
-              patch: false,
-            });
+            startBlockedRun(ctx, record, dependencyConflictBlock(merged.conflict), { commit: start, specRevision: handoff.specRevision, title: task.title });
             continue;
           }
           record.base = merged.base;
@@ -238,12 +236,12 @@ async function advanceTask(ctx, task) {
       task.phase = 'review';
       task.step = null;
       ctx.save();
-    } else ctx.log(`${key}: implementer ${r.status}${r.error ? `: ${r.error}` : ''}`);
+    } else ctx.log(`${key}: ${describeStep('implementer', r)}`);
   }
   if (task.phase === 'review') {
     const commit = ctx.g.revParse(task.branch);
     const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
-    if (r.status !== 'completed') return void ctx.log(`${key}: reviewer ${r.status}${r.error ? `: ${r.error}` : ''}`);
+    if (r.status !== 'completed') return void ctx.log(`${key}: ${describeStep('reviewer', r)}`);
     const { specRevision, def, protocol } = specContext(ctx, task);
     const verdict = parseVerdict(r.lastMessage);
     const maxLoops = protocol.workflow.max_review_loops;
@@ -259,7 +257,7 @@ async function advanceTask(ctx, task) {
       return advanceTask(ctx, task); // bounded by max_review_loops
     } else {
       ctx.log(`${key}: ${decision.kind}; Blocked Run`);
-      startBlockedRun(ctx, task, { ...decision, commit, specRevision, title: def.title, maxLoops });
+      startBlockedRun(ctx, task, { ...decision, maxLoops }, { commit, specRevision, title: def.title });
     }
   }
   if (task.phase === 'blocking') postBlockedRun(ctx, task);

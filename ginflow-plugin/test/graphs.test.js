@@ -80,6 +80,16 @@ describe('malformed Task Graph', () => {
     assert.deepEqual(w.branches().filter((b) => b.startsWith('feat/')), []);
   });
 
+  it('rejects a spec shaped on the default branch: nothing starts, and Herdr says to shape it on its own branch', async () => {
+    w.commit('main', 'docs/shaped/auth-refresh.md', specText({ tasks: [t('a', AC)] }), 'Shape on main');
+    await w.poll();
+
+    assert.deepEqual(w.branches().filter((b) => b.startsWith('feat/')), []);
+    assert.equal(w.cao.requests.length, 0);
+    assert.deepEqual(w.parentPrs(), []);
+    assert.match(w.notifications()[0].body, /shaped on main; shape it on a dedicated branch/);
+  });
+
   it('accepts a valid diamond graph with dependencies', async () => {
     const tasks = [t('a', ['AC-1']), t('b', ['AC-2'], ['a']), t('c', ['AC-3'], ['a', 'b'])];
     w.shape({ text: specText({ tasks }) });

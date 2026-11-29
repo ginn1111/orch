@@ -1,11 +1,12 @@
 // Fake `plannotator` (the Inbox command): records `inbox call <action> -` with its stdin JSON.
 // $FAKE_DIR/plannotator.json scripts it: { unreachable: true } exits 255 like a dropped SSH connection before anything landed,
 // { dropAfterLanding: true } stores a send_message and then exits 255 (the connection dropped after the send landed),
-// { refused: true } exits 1, { responses: { <action>: <json> } } sets replies.
+// { refused: true } exits 1, { badUsage: true } exits 2, { responses: { <action>: <json> } } sets replies.
 // Sent messages live in $FAKE_DIR/inbox.json, one per idempotency key: sending the same key again returns the first message, as the real Inbox does.
 // Each `:::question` block of a sent message becomes a question { key, q, prompt, choices, state: 'open', answer: null }; a test plays the
 // Decision Maker with `world.answer()` (state `picked` or `sent`). `read_thread` answers as the real one does: `{ thread: { messages,
-// open_questions }, cursor }`, with every message of the thread (the plugin sends no `after`). `resolve_message` marks the thread resolved.
+// open_questions }, cursor }`. `after` (a cursor `cur_<message id>`) keeps only later messages; `message_id` adds that message in full;
+// `open_questions` always covers the whole thread. `resolve_message` marks the thread resolved.
 import { readFileSync } from 'node:fs';
 import { argv, readJson, record, writeJson } from './lib.js';
 
@@ -17,6 +18,7 @@ record('plannotator', { stdin: input });
 const action = argv[2];
 if (script.unreachable) process.exit(255);
 if (script.refused) process.exit(1);
+if (script.badUsage) process.exit(2);
 
 const reply = (value) => process.stdout.write(JSON.stringify(value) + '\n');
 
@@ -48,7 +50,10 @@ if (action === 'send_message' && !script.responses?.send_message) {
   const inbox = readJson('inbox.json', { messages: [], threads: {} });
   const messages = inbox.messages.filter((m) => m.thread_id === input.thread_id);
   const waiting = messages.flatMap((m) => m.questions.filter((q) => ['open', 'picked'].includes(q.state)).map((q) => ({ message_id: m.id, ...q, answer: undefined })));
-  reply({ thread: { thread_id: input.thread_id, resolved_at: inbox.resolved?.includes(input.thread_id) ? 'now' : null, message_count: messages.length, open_questions: waiting, messages: messages.map(({ idempotency_key, ...m }) => ({ ...m, author: { kind: 'agent' } })) }, cursor: `cur_${messages.at(-1)?.id ?? 'msg_0'}` });
+  // After a cursor: only later messages (none after an unknown cursor). The message named by `message_id` is always shown.
+  const from = input.after ? (messages.findIndex((m) => `cur_${m.id}` === input.after) + 1 || messages.length) : 0;
+  const shown = messages.filter((m, i) => i >= from || m.id === input.message_id);
+  reply({ thread: { thread_id: input.thread_id, resolved_at: inbox.resolved?.includes(input.thread_id) ? 'now' : null, message_count: messages.length, open_questions: waiting, messages: shown.map(({ idempotency_key, ...m }) => ({ ...m, author: { kind: 'agent' } })) }, cursor: `cur_${messages.at(-1)?.id ?? 'msg_0'}` });
 } else if (action === 'resolve_message' && !script.responses?.resolve_message) {
   const inbox = readJson('inbox.json', { messages: [], threads: {} });
   const message = inbox.messages.find((m) => m.id === input.message_id);
