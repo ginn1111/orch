@@ -64,11 +64,13 @@ if (area === 'worktree' && action === 'create') {
   if (!workspace) fail('workspace_not_found', id);
   git(dirname(workspace.path), 'worktree', 'remove', workspace.path); // like Herdr: git worktree remove, never forced; the workspace closes with it
   delete state.workspaces[id];
+  state.tabs = (state.tabs ?? []).filter((t) => t.workspace_id !== id);
   writeJson('herdr.json', state);
   reply('worktree_removed', { workspace_id: id });
 } else if (area === 'workspace' && action === 'close') {
   if (!state.workspaces[positional[0]]) fail('workspace_not_found', positional[0]);
   delete state.workspaces[positional[0]];
+  state.tabs = (state.tabs ?? []).filter((t) => t.workspace_id !== positional[0]);
   writeJson('herdr.json', state);
   reply('ok', {});
 } else if (area === 'workspace' && action === 'report-metadata') {
@@ -106,6 +108,11 @@ if (area === 'worktree' && action === 'create') {
   tab.label = positional.slice(1).join(' ');
   writeJson('herdr.json', state);
   reply('tab_info', { tab: { tab_id: tab.tab_id, label: tab.label } });
+} else if (area === 'tab' && action === 'close') {
+  if (!(state.tabs ?? []).some((t) => t.tab_id === positional[0])) fail('tab_not_found', positional[0]);
+  state.tabs = state.tabs.filter((t) => t.tab_id !== positional[0]);
+  writeJson('herdr.json', state);
+  reply('ok', {});
 } else if (area === 'workspace' && action === 'list') {
   reply('workspace_list', { workspaces: Object.entries(state.workspaces).map(([workspace_id, w]) => ({ workspace_id, label: w.label })) });
 } else if (area === 'notification' && action === 'show') {

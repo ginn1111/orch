@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { closeRoleTab } from './cleanup.js';
 import { taskKey } from './task-lifecycle.js';
 
 const parse = async (res) => {
@@ -49,7 +50,7 @@ export function createCao(config) {
           signal: abort.signal,
         });
         const json = await parse(res);
-        if (res.ok) return { status: 'completed' };
+        if (res.ok) return { status: 'completed', terminalId: json.terminal_id };
         return { status: 'error', error: json.detail?.message ?? json.detail ?? `HTTP ${res.status}` };
       } catch (error) {
         if (abort.signal.aborted) return { status: 'running' };
@@ -64,7 +65,7 @@ export function createCao(config) {
       if (res.status === 404) return { status: 'unknown' };
       const json = await parse(res);
       if (!res.ok) throw new Error(`CAO handoff-results returned HTTP ${res.status}`);
-      if (json.state === 'completed') return { status: 'completed' };
+      if (json.state === 'completed') return { status: 'completed', terminalId: json.terminal_id };
       if (json.state === 'error') return { status: 'error', error: json.error_message ?? 'step failed' };
       return { status: 'running' };
     },
@@ -148,6 +149,20 @@ function findStepTab(ctx, task, agent, before) {
   }
 }
 
+/**
+ * Note the running step's tab once Herdr shows it. The step record keeps the workspace's tab ids from before the submit (`tabsBefore`) and the
+ * agent profile, so a Poll that missed the tab (a crash after the POST, a tab CAO opens after the submit grace) finds it on a later Poll.
+ */
+function trackStepTab(ctx, task) {
+  const { role, tabsBefore, agent } = task.step;
+  if (task.step.tabId || !tabsBefore) return;
+  const tabId = findStepTab(ctx, task, agent, tabsBefore);
+  if (!tabId) return;
+  task.step.tabId = tabId;
+  task.tabs = { ...task.tabs, [role]: { tabId } };
+  ctx.save();
+}
+
 /** A settled step's tab is named after role and attempt (`reviewer #2`); until then it keeps CAO's name, which CAO resolves the running pane by. */
 function renameSettledTab(ctx, task) {
   const { role, attempt, tabId } = task.step;
@@ -163,7 +178,7 @@ function renameSettledTab(ctx, task) {
  * Advance one Task's current step for `role`. A step still running is never started twice. A failed step, one whose files say it failed
  * (see the header; `requires` lists the files besides result.json it must have written), or a job CAO no longer knows (HTTP 404), is
  * cleared and reported; a new step starts on the next poll, never in the same one. A completed step is `{ status: 'completed', result, dir }`.
- * `task.step` (`{ role, jobId, attempt, agent, startedAt, tabId? }`; the status pane shows the last two) is persisted before the POST, so a crash mid-submit never double-starts.
+ * `task.step` (`{ role, jobId, attempt, agent, startedAt, tabId?, tabsBefore? }`; the status pane shows the last two) is persisted before the POST, so a crash mid-submit never double-starts.
  * `tab: true` runs the step as a tab in the Task's workspace (see `sessionFor`).
  */
 export async function advanceStep(ctx, task, role, buildRequest, { requires = [], tab = false } = {}) {
@@ -174,21 +189,26 @@ export async function advanceStep(ctx, task, role, buildRequest, { requires = []
   const judge = (r) => {
     if (r.status === 'running') return r;
     renameSettledTab(ctx, task);
+    if (r.status === 'completed' && r.terminalId && task.step.tabId && task.tabs?.[role]?.tabId === task.step.tabId) task.tabs[role].terminalId = r.terminalId;
     if (r.status !== 'completed') return clear(), r;
     const settled = settle(stepDir(ctx.config, task.step.jobId), requires);
     if (settled.status === 'error') clear();
     return settled;
   };
-  if (task.step?.role === role) return judge(await ctx.cao.result(task.step.jobId));
+  if (task.step?.role === role) {
+    trackStepTab(ctx, task);
+    return judge(await ctx.cao.result(task.step.jobId));
+  }
   const jobId = newJobId();
   const dir = stepDir(ctx.config, jobId);
   const { prompt, ...request } = buildRequest();
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, STEP_FILES.prompt), prompt);
+  closeRoleTab(ctx, task, role);
   const sessionName = tab ? sessionFor(ctx, task) : null;
   const before = sessionName ? tabIds(ctx, task) : null;
   task.attempts = { ...task.attempts, [role]: (task.attempts?.[role] ?? 0) + 1 };
-  task.step = { role, jobId, attempt: task.attempts[role], agent: request.agent, startedAt: new Date().toISOString() };
+  task.step = { role, jobId, attempt: task.attempts[role], agent: request.agent, startedAt: new Date().toISOString(), ...(before ? { tabsBefore: before } : {}) };
   ctx.save();
   let r;
   try {
@@ -197,12 +217,6 @@ export async function advanceStep(ctx, task, role, buildRequest, { requires = []
     clear(); // nothing reached CAO
     throw error;
   }
-  if (before) {
-    const tabId = findStepTab(ctx, task, request.agent, before);
-    if (tabId) {
-      task.step.tabId = tabId;
-      ctx.save();
-    }
-  }
+  trackStepTab(ctx, task);
   return judge(r);
 }

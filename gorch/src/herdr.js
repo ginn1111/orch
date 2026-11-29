@@ -26,6 +26,7 @@ export function createHerdr(config, env) {
     /** `[{ tab_id, label }]` of a workspace's tabs. */
     listTabs: (workspaceId) => (call('tab', 'list', '--workspace', workspaceId).tabs ?? []).map(({ tab_id, label }) => ({ tab_id, label })),
     renameTab: (tabId, label) => void call('tab', 'rename', tabId, label),
+    closeTab: (tabId) => void call('tab', 'close', tabId),
     /**
      * The Task Workspace's first tab becomes its status pane: renamed `status`, its pane running `command` (a renderer that redraws itself, see
      * `src/status.js`). Herdr's CLI cannot start a command in a tab it creates, but can run one in a pane, and a worktree workspace already opens

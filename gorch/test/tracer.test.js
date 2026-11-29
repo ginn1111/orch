@@ -309,7 +309,72 @@ describe('step tabs', () => {
     w.shape();
     w.cao.queue(implementer(), reviewer('fail', { defects: [{ id: 'D1', severity: 'major', description: 'x' }] }), implementer('src/more.js'), reviewer('pass'));
     await w.poll();
-    assert.deepEqual(stepTabs().map((t) => t.label), ['implementer #1', 'reviewer #1', 'implementer #2', 'reviewer #2']);
+    assert.deepEqual(stepTabs().map((t) => t.label), ['implementer #2', 'reviewer #2']); // the latest tab per role stays
+    assert.equal(w.calls('herdr').filter((c) => c.argv[0] === 'tab' && c.argv[1] === 'close').length, 2);
+  });
+
+  it('keeps a settled step\'s tab, and closes it only when the same role\'s next step starts', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('fail', { defects: [{ id: 'D1', severity: 'major', description: 'x' }] }), { state: 'running' });
+    await w.poll();
+    assert.deepEqual(stepTabs().map((t) => t.label.replace(/-[0-9a-f]{4}$/, '')), ['reviewer #1', 'ginflow-implementer']); // implementer #1 closed as #2 began; reviewer #1 stays
+    assert.equal(w.calls('herdr').filter((c) => c.argv[0] === 'tab' && c.argv[1] === 'close').length, 1);
+  });
+
+  it('finds a tab that Herdr shows only after the first Poll, then renames it and closes it before the next step of the role', async () => {
+    w.shape();
+    const file = `${w.dirs.fake}/herdr.json`;
+    let late; // CAO's tab appears after the submit grace: hide it from the first Poll
+    w.cao.queue((request) => {
+      const state = JSON.parse(readFileSync(file, 'utf8'));
+      late = state.tabs.pop();
+      writeFileSync(file, JSON.stringify(state));
+      return { state: 'running' };
+    });
+    await w.poll();
+    assert.deepEqual(stepTabs(), []);
+    const state = JSON.parse(readFileSync(file, 'utf8'));
+    state.tabs.push(late);
+    writeFileSync(file, JSON.stringify(state));
+
+    const [request] = w.cao.requests;
+    w.cao.finish(request.job_id, { state: 'completed', last_message: 'done' });
+    w.cao.queue(reviewer('fail', { defects: [{ id: 'D1', severity: 'major', description: 'x' }] }), implementer('src/more.js'), reviewer('pass'));
+    implementer()(request);
+    await w.poll();
+    assert.deepEqual(stepTabs().map((t) => t.label), ['implementer #2', 'reviewer #2']); // #1 was found, renamed, then closed
+  });
+
+  it('closes the tab of a step that errored before the role\'s next step', async () => {
+    w.shape();
+    w.cao.queue({ state: 'error', error_message: 'agent crashed' });
+    await w.poll();
+    assert.deepEqual(stepTabs().map((t) => t.label), ['implementer #1']);
+    w.cao.queue({ state: 'running' });
+    await w.poll();
+    assert.equal(w.cao.requests.length, 2);
+    assert.equal(stepTabs().length, 1);
+    assert.match(stepTabs()[0].label, /^ginflow-implementer-[0-9a-f]{4}$/); // the new step's tab, not #1
+  });
+
+  it('closes every agent tab when the Task merges', async () => {
+    shapedAndPassing();
+    await w.poll();
+    assert.equal(stepTabs().length, 2);
+    w.mergeOnGithub(w.prs()[0].number);
+    await w.poll();
+    assert.deepEqual(w.workspaces(), []);
+    assert.deepEqual(stepTabs(), []);
+  });
+
+  it('does not fail the Poll or move the Task when a tab cannot be closed, or its id is lost', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('fail', { defects: [{ id: 'D1', severity: 'major', description: 'x' }] }), implementer('src/more.js'), reviewer('pass'));
+    w.script('herdr-failures.json', ['tab close']);
+    const { code } = await w.poll();
+    assert.equal(code, 0);
+    assert.equal(w.prs().length, 1);
+    assert.equal(w.workspaces()[0].tokens.state, 'READY_TO_MERGE');
   });
 
   // The Implementer's run changes Herdr's workspaces, so the check before the Reviewer's step sees them.
