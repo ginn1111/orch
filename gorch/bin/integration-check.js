@@ -12,6 +12,7 @@ import { createCao } from '../src/cao.js';
 import { envWithToken, envWithoutToken, loadConfig } from '../src/config.js';
 import { createGit, run } from '../src/git.js';
 import { findShapedCommits } from '../src/handoff.js';
+import { appBotLogin, installationToken } from '../src/github-app.js';
 import { createInbox, threadName } from '../src/inbox.js';
 import { checkPrerequisites, createReporter, describeDiff, diffShapes, evaluateRules, MOCK_SAMPLES, parseArgs, questionStates, threadMessages, USAGE } from '../src/integration-check.js';
 import { createContext, poll } from '../src/poll.js';
@@ -44,7 +45,11 @@ if (args.help) {
 }
 
 const base = loadConfig();
-const cfg = { caoUrl: base.caoUrl, botToken: process.env.GINFLOW_GITHUB_TOKEN ?? base.githubToken, botLogin: process.env.GINFLOW_BOT_LOGIN, sandboxRepo: process.env.GINFLOW_SANDBOX_REPO };
+const sandboxName = process.env.GINFLOW_SANDBOX_REPO;
+// A GitHub App bot: its installation token for the sandbox, and its `{slug}[bot]` login (`gh api user` is refused to installation tokens).
+const sandboxOwnerRepo = /^([^/]+)\/([^/]+)$/.exec(sandboxName ?? '');
+const appToken = base.githubApp && sandboxOwnerRepo ? await installationToken(base.githubApp, { owner: sandboxOwnerRepo[1], repo: sandboxOwnerRepo[2] }) : undefined;
+const cfg = { caoUrl: base.caoUrl, botToken: base.githubToken ?? appToken, botLogin: process.env.GINFLOW_BOT_LOGIN, appLogin: base.githubApp ? await appBotLogin(base) : undefined, sandboxRepo: sandboxName };
 const botEnv = envWithToken({ githubToken: cfg.botToken });
 const ownEnv = envWithoutToken(); // the operator's own `gh` login
 

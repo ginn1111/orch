@@ -3,6 +3,7 @@
 // This module only sequences a poll: a Task's phases are `task-lifecycle.js`, its place on its dependencies `stacker.js`.
 import { advanceStep, createCao, describeStep } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
+import { withInstallationToken } from './github-app.js';
 import { dependencyConflictBlock } from './blocked-run.js';
 import { parentBranchDrift, renderDrift } from './drift.js';
 import { applyRequests } from './change.js';
@@ -24,10 +25,15 @@ import { decide, parseVerdict } from './verdict.js';
 
 export function createContext(config, log = console.log) {
   const safeEnv = envWithoutToken();
-  const git = createGit(config.repo, safeEnv, envWithToken(config));
+  const ghEnv = envWithToken(config); // shared by `git` and the publisher; `refreshToken` swaps its token in place
+  const git = createGit(config.repo, safeEnv, ghEnv);
   const state = loadState(config.stateDir);
   return {
     config,
+    /** A GitHub App's installation token lasts an hour and a Poll can outlast it: call before GitHub work that follows a long wait. Cheap when the cached token is fresh. */
+    async refreshToken() {
+      if (config.githubApp) ghEnv.GH_TOKEN = (await withInstallationToken(config)).githubToken;
+    },
     git,
     state,
     log,
@@ -36,7 +42,7 @@ export function createContext(config, log = console.log) {
     herdr: createHerdr(config, safeEnv),
     cao: createCao(config),
     inbox: createInbox(config, safeEnv),
-    publisher: createPublisher(config, git, envWithToken(config)),
+    publisher: createPublisher(config, git, ghEnv),
   };
 }
 
@@ -109,6 +115,7 @@ function publishReviewed(ctx, task, commit, verdict) {
  * humans merged into its branch on GitHub; a conflict there is a Blocked Run.
  */
 async function review(ctx, task) {
+  await ctx.refreshToken();
   if (task.step?.role !== 'reviewer') {
     const taken = takePublishedBranch(ctx, task);
     if (taken) return void block(ctx, task, dependencyConflictBlock(taken.conflict), ctx.git.revParse(task.branch));
@@ -116,6 +123,7 @@ async function review(ctx, task) {
   const commit = ctx.git.revParse(task.branch);
   const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
   if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('reviewer', r)}`);
+  await ctx.refreshToken(); // the Reviewer may have run for a long time; publishing pushes next
   const { specRevision, protocol } = ctx.specs.ofTask(task);
   const verdict = parseVerdict(r.lastMessage);
   const maxLoops = protocol.workflow.max_review_loops;
@@ -126,6 +134,7 @@ async function review(ctx, task) {
 }
 
 async function advanceTask(ctx, task) {
+  await ctx.refreshToken();
   if (task.phase === 'published') watchMerge(ctx, task);
   if (task.phase === 'merged') return cleanUpMerged(ctx, task);
   if (followDependencies(ctx, task)) return; // held: stacked on work that is being changed
@@ -152,7 +161,7 @@ export async function poll(config, log = console.log) {
     return false;
   }
   try {
-    const ctx = createContext(config, log);
+    const ctx = createContext(await withInstallationToken(config), log);
     handOff(ctx);
     reportRejections(ctx);
     try {
@@ -180,6 +189,7 @@ export async function poll(config, log = console.log) {
     for (const task of Object.values(ctx.state.tasks)) reportTaskState(ctx, task);
     for (const handoff of Object.values(ctx.state.handoffs)) {
       try {
+        await ctx.refreshToken();
         syncParentPr(ctx, handoff);
       } catch (error) {
         log(`${handoff.slug}: Parent PR: ${error.message}; will retry on the next poll`);

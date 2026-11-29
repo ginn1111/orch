@@ -19,7 +19,7 @@ Options:
 
 Environment (the plugin's own, plus the sandbox):
   GINFLOW_SANDBOX_REPO  owner/name of the sandbox GitHub repository (required; it must not be a repository you care about)
-  GINFLOW_GITHUB_TOKEN  the bot's token (required; it is passed only to gh and git push)
+  GINFLOW_GITHUB_TOKEN  the bot's token (it is passed only to gh and git push); or, for a GitHub App bot, GINFLOW_GITHUB_APP_ID and GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH, the App installed on the sandbox repository
   GINFLOW_BOT_LOGIN     the bot's login, when you want it checked (optional)
   GINFLOW_CAO_URL       cao-server (default http://localhost:9889)
   GINFLOW_INBOX_COMMAND the Inbox command (default: the local \`plannotator\`; the check never touches a VPS)
@@ -85,10 +85,10 @@ export async function checkPrerequisites(cfg, io) {
   }
 
   const login = (token) => collapseWhitespace(io.run('gh', ['api', 'user', '--jq', '.login'], { token }));
-  if (!cfg.botToken) need('bot token', 'no bot token: set GINFLOW_GITHUB_TOKEN to the bot account\'s token.');
+  if (!cfg.botToken) need('bot token', 'no bot token: set GINFLOW_GITHUB_TOKEN to the bot account\'s token, or a GitHub App (GINFLOW_GITHUB_APP_ID and GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH) installed on the sandbox repository.');
   else {
     try {
-      facts.botLogin = login(true);
+      facts.botLogin = cfg.appLogin ?? login(true);
       if (cfg.botLogin && cfg.botLogin !== facts.botLogin) need('bot login', `the token belongs to ${facts.botLogin}, not ${cfg.botLogin}.`);
     } catch (error) {
       need('bot token', `gh cannot use the bot token (${error.message}).`);
