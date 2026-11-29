@@ -8,10 +8,10 @@ const FILES = {
   prBody: '.ginflow/templates/pr_body.md',
 };
 
-export function loadProtocol(g, commit) {
+export function loadProtocol(git, commit) {
   const text = {};
   for (const [name, path] of Object.entries(FILES)) {
-    text[name] = g.show(commit, path);
+    text[name] = git.show(commit, path);
     if (text[name] === null) throw new Error(`${path} is missing at shaped commit ${commit.slice(0, 8)}`);
   }
   const workflow = parseYaml(text.workflow);
@@ -21,5 +21,5 @@ export function loadProtocol(g, commit) {
   }
   if (!Number.isInteger(workflow.max_review_loops) || workflow.max_review_loops < 1) throw new Error('.ginflow/workflow.yaml: max_review_loops must be a positive integer');
   // The Scribe is only needed once a Human Decision is applied, so a repository without it still runs Tasks that never block.
-  return { workflow, implementPrompt: text.implement, reviewPrompt: text.review, prBodyTemplate: text.prBody, scribePrompt: g.show(commit, '.ginflow/prompts/scribe.md') };
+  return { workflow, implementPrompt: text.implement, reviewPrompt: text.review, prBodyTemplate: text.prBody, scribePrompt: git.show(commit, '.ginflow/prompts/scribe.md') };
 }

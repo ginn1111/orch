@@ -15,21 +15,32 @@ export function run(cmd, args, { cwd, env, input } = {}) {
 // so the bot is the pusher and no other identity is used.
 export const BOT_CREDENTIALS = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
 
+/** The longest diff put in a Reviewer prompt or an Inbox patch; the reader runs the rest. */
+const MAX_DIFF_CHARS = 200_000;
+
 /** Git bound to one repository. `env` must not carry the GitHub token; `pushEnv` may. */
 export function createGit(repo, env, pushEnv = env) {
-  const git = (...args) => run('git', args, { cwd: repo, env });
-  return {
+  const exec = (...args) => run('git', args, { cwd: repo, env });
+  const adapter = {
     repo,
-    git,
+    /** Run git in the repository; trimmed stdout, throws CommandError on failure. */
+    run: exec,
     try(...args) {
       try {
-        return git(...args);
+        return exec(...args);
       } catch {
         return null;
       }
     },
-    lines: (...args) => git(...args).split('\n').filter(Boolean),
-    revParse: (rev) => git('rev-parse', '--verify', rev),
+    lines: (...args) => exec(...args).split('\n').filter(Boolean),
+    revParse: (rev) => exec('rev-parse', '--verify', rev),
+    /** Whether `ancestor` is reachable from `descendant`. `cwd` resolves them in another worktree (its HEAD). */
+    isAncestor: (ancestor, descendant, { cwd } = {}) => adapter.try(...(cwd ? ['-C', cwd] : []), 'merge-base', '--is-ancestor', ancestor, descendant) !== null,
+    /** `git diff {range}`, cut at MAX_DIFF_CHARS with a line telling the reader to run `rerun` for the rest. Reviewer prompts and Inbox patches. */
+    cappedDiff(range, rerun) {
+      const diff = exec('diff', range);
+      return diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n... diff truncated; run \`${rerun}\` for the rest` : diff;
+    },
     /** Content of `path` at `rev`, or null when absent. */
     show(rev, path) {
       try {
@@ -47,7 +58,7 @@ export function createGit(repo, env, pushEnv = env) {
     },
     /**
      * `git merge-tree --write-tree` of two commits, without touching any worktree: `{ tree }` (the merged tree), or `{ conflicts }` (the
-     * conflicting files) when they conflict. Exit 1 means a conflict, so it is not run through `git`, which throws on any non-zero exit.
+     * conflicting files) when they conflict. Exit 1 means a conflict, so it is not run through `run`, which throws on any non-zero exit.
      */
     mergeTree(a, b) {
       const r = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', a, b], { cwd: repo, env, encoding: 'utf8' });
@@ -67,4 +78,5 @@ export function createGit(repo, env, pushEnv = env) {
     fetch: (...refspecs) => run('git', [...BOT_CREDENTIALS, 'fetch', '-q', 'origin', ...refspecs], { cwd: repo, env: pushEnv }),
     push: (...refs) => run('git', [...BOT_CREDENTIALS, 'push', 'origin', ...refs], { cwd: repo, env: pushEnv }),
   };
+  return adapter;
 }

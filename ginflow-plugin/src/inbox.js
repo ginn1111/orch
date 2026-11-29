@@ -31,10 +31,10 @@ export function questionState(raw) {
   return 'other';
 }
 
-export const threadName = (slug, taskId) => `ginflow/${slug}/${taskId}`;
+export const threadName = ({ slug, taskId }) => `ginflow/${slug}/${taskId}`;
 
-/** Built from the spec revision, the task ID and the commit, so a retried send reuses it and the Inbox posts once. */
-export const idempotencyKey = ({ specRevision, taskId, commit }) => `${specRevision}/${taskId}/${commit}`;
+/** Built from the spec revision, the task ID and the commit with the Blocked Run's attempt number, so a retried send reuses it and the Inbox posts once. */
+export const idempotencyKey = ({ specRevision, taskId, idempotencyCommit }) => `${specRevision}/${taskId}/${idempotencyCommit}`;
 
 /** Split a command line into words; single or double quotes group words. No other shell syntax is interpreted. */
 export function splitCommand(text) {
@@ -112,12 +112,12 @@ export function createInbox(config, env) {
     },
     /**
      * Post one Blocked Run to its Task's thread `ginflow/{slug}/{task_id}`. Safe to repeat: the idempotency key is
-     * (spec revision, task ID, commit), so a send that landed before its connection dropped is not posted twice.
+     * (spec revision, task ID, commit with attempt), so a send that landed before its connection dropped is not posted twice.
      * @returns {{ threadId: string, messageId: string, cursor: string | null }} `cursor` marks the thread as of this message (read it back with `after`)
      */
-    postBlockedRun({ slug, taskId, specRevision, commit, ...message }) { // `commit` only builds the idempotency key; the patch comes in `message.patch`
+    postBlockedRun({ slug, taskId, specRevision, idempotencyCommit, ...message }) {
       const { subject, body } = renderBlockedRun({ slug, taskId, ...message });
-      const reply = inbox.call('send_message', { thread: threadName(slug, taskId), subject, body, idempotency_key: idempotencyKey({ specRevision, taskId, commit }) });
+      const reply = inbox.call('send_message', { thread: threadName({ slug, taskId }), subject, body, idempotency_key: idempotencyKey({ specRevision, taskId, idempotencyCommit }) });
       if (!reply?.message_id || !reply?.thread_id) throw new InboxRefused('Inbox send_message did not return a message and thread id');
       return { threadId: reply.thread_id, messageId: reply.message_id, cursor: reply.cursor ?? null };
     },

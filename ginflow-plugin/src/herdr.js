@@ -17,10 +17,13 @@ export function createHerdr(config, env) {
     createWorkspace: ({ label }) => call('workspace', 'create', '--cwd', config.repo, '--label', label, '--no-focus').workspace.workspace_id,
     closeWorkspace: (workspaceId) => void call('workspace', 'close', workspaceId),
     removeWorktree: (workspaceId) => void call('worktree', 'remove', '--workspace', workspaceId),
-    reportState: (workspaceId, state) => void call('workspace', 'report-metadata', workspaceId, '--source', SOURCE, '--token', `state=${state}`),
+    /** Show `state` on the workspace: the token for sidebar rows, and the label, which shows everywhere (token rows need `$state` in the layout). */
+    showState: (workspaceId, state, label) => {
+      call('workspace', 'report-metadata', workspaceId, '--source', SOURCE, '--token', `state=${state}`);
+      call('workspace', 'rename', workspaceId, label);
+    },
     notify: (title, body) => void call('notification', 'show', title, '--body', body),
     /** A new terminal tab in the workspace, started in `path`. */
     openTerminal: ({ workspaceId, path, label }) => void call('tab', 'create', '--workspace', workspaceId, '--cwd', path, '--label', label, '--focus'),
-    rename: (workspaceId, label) => void call('workspace', 'rename', workspaceId, label),
   };
 }

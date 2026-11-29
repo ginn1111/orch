@@ -3,8 +3,6 @@
 // taken it (`postBlock`), makes the Task `blocked`. So an unreachable Inbox changes nothing and a retry never re-runs the review.
 // Kinds: escalate, loops_exhausted, dependency_conflict (`patch: false`), scribe_failed (`patch: false`), change_requested (a blocked published Task).
 
-export const MAX_PATCH_CHARS = 200_000;
-
 const SUMMARY = {
   escalate: (task, title) => `Task ${task.taskId} (${title}) hit a Decision Boundary of the Shaped Spec during review.`,
   loops_exhausted: (task, title, maxLoops) => `Task ${task.taskId} (${title}) still has defects after ${maxLoops} review loops.`,
@@ -25,17 +23,13 @@ export const dependencyConflictBlock = ({ branches, files }) => blockWithoutPatc
  */
 export function sendBlockedRun(ctx, task) {
   const block = task.pendingBlock;
-  let patch = '';
-  if (block.patch !== false) {
-    patch = ctx.g.git('diff', `${task.base}...${block.commit}`);
-    if (patch.length > MAX_PATCH_CHARS) patch = `${patch.slice(0, MAX_PATCH_CHARS)}\n... patch truncated; run \`git diff ${task.base}...HEAD\` in ${task.path} for the rest`;
-  }
+  const patch = block.patch === false ? '' : ctx.git.cappedDiff(`${task.base}...${block.commit}`, `git diff ${task.base}...HEAD\` in \`${task.path}`);
   const summary = (SUMMARY[block.kind] ?? SUMMARY.escalate)(task, block.title, block.maxLoops);
   const reply = ctx.inbox.postBlockedRun({
     slug: task.slug,
     taskId: task.taskId,
     specRevision: block.specRevision,
-    commit: block.keyCommit,
+    idempotencyCommit: `${block.commit}#${block.attempt}`,
     published: block.published,
     title: block.title,
     summary,

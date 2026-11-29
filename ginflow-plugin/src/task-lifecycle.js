@@ -18,32 +18,40 @@ import { blockWithoutPatch, dependencyConflictBlock, sendBlockedRun } from './bl
 import { InboxError } from './inbox.js';
 
 // ---- identity ------------------------------------------------------------------------------------------------------------------------------
+// A Task is named by `{ slug, taskId }`: a state record already is one, and `taskRef(handoff, def)` makes one from the Task Graph.
 
-export const taskKey = (slug, taskId) => `${slug}/${taskId}`;
-export const keyOf = (task) => taskKey(task.slug, task.taskId);
-export const taskBranch = (slug, taskId) => `feat/${slug}/${taskId}`;
-export const taskWorktree = (config, slug, taskId) => join(config.repo, '.worktrees', slug, taskId);
-export const workspaceLabel = (slug, taskId, state) => `${slug}/${taskId} [${state}]`;
+export const taskRef = (handoff, def) => ({ slug: handoff.slug, taskId: def.id });
+export const taskKey = ({ slug, taskId }) => `${slug}/${taskId}`;
+export const taskBranch = ({ slug, taskId }) => `feat/${slug}/${taskId}`;
+export const taskWorktree = (config, { slug, taskId }) => join(config.repo, '.worktrees', slug, taskId);
+export const workspaceLabel = (ref, state) => `${taskKey(ref)} [${state}]`;
 const handoffKeyOf = (handoff) => `${handoff.commit}:${handoff.path}`;
 
 // ---- phases --------------------------------------------------------------------------------------------------------------------------------
 
-/** The state a Task's Herdr workspace shows, by phase. `merged` and `abandoned` show nothing new: their workspace is closed. */
-const STATE = {
-  waiting: 'WAITING',
-  implement: 'EXECUTING',
-  review: 'REVIEWING',
-  refresh: 'REVIEWING', // merging the dependencies' reviewed heads, then reviewed again
-  blocking: 'REVIEWING', // a Blocked Run the Inbox has not taken yet: the state is unchanged until it has
-  published: 'READY_TO_MERGE',
-  blocked: 'NEED_DECISION',
-  reconciling: 'RECONCILING', // a Human Decision is being applied: the Scribe runs,
-  manual: 'RECONCILING', // the human fixes it by hand,
-  abandoning: 'RECONCILING', // or it is being abandoned
+/**
+ * Every phase in one table: `state`, what its Herdr workspace shows (`merged` and `abandoned` show nothing new: their workspace is closed);
+ * `deciding`, a Blocked Run or a Human Decision being applied; `stacked`, a hold or a refresh applies to it; `rerunnable`, the re-run
+ * keybinding accepts it.
+ */
+const PHASES = {
+  waiting: { state: 'WAITING' },
+  implement: { state: 'EXECUTING', stacked: true, rerunnable: true },
+  review: { state: 'REVIEWING', stacked: true, rerunnable: true },
+  refresh: { state: 'REVIEWING', stacked: true, rerunnable: true }, // merging the dependencies' reviewed heads, then reviewed again
+  blocking: { state: 'REVIEWING', rerunnable: true }, // a Blocked Run the Inbox has not taken yet: the state is unchanged until it has
+  published: { state: 'READY_TO_MERGE', stacked: true, rerunnable: true },
+  blocked: { state: 'NEED_DECISION', deciding: true, rerunnable: true },
+  reconciling: { state: 'RECONCILING', deciding: true, rerunnable: true }, // a Human Decision is being applied: the Scribe runs,
+  manual: { state: 'RECONCILING', deciding: true, rerunnable: true }, // the human fixes it by hand,
+  abandoning: { state: 'RECONCILING', deciding: true }, // or it is being abandoned
+  merged: {},
+  abandoned: {},
 };
+const phaseOf = (task) => PHASES[task.phase] ?? {};
 
 /** A Task held behind a dependency that is being changed shows WAITING, whatever phase it is in. */
-export const stateOf = (task) => (task.held ? 'WAITING' : STATE[task.phase]);
+export const stateOf = (task) => (task.held ? 'WAITING' : phaseOf(task).state);
 
 /** Published or merged: the Task has a reviewed head. Whether it is held behind a dependency is not asked here. */
 export const hasReviewedHead = (task) => task?.phase === 'published' || task?.phase === 'merged';
@@ -51,18 +59,15 @@ export const hasReviewedHead = (task) => task?.phase === 'published' || task?.ph
 /** Passed review: published and not held (its head is about to be replaced), or merged by a human. */
 export const hasPassedReview = (task) => hasReviewedHead(task) && !(task.phase === 'published' && task.held);
 
-const DECIDING = new Set(['blocked', 'reconciling', 'manual', 'abandoning']);
 /** A Blocked Run waiting for its Human Decision, or a Human Decision being applied. */
-export const isDeciding = (task) => DECIDING.has(task.phase);
+export const isDeciding = (task) => phaseOf(task).deciding === true;
 
-const STACKED = new Set(['implement', 'review', 'published', 'refresh']);
 /** Phases a hold or a refresh applies to. A Blocked Run, or a Task applying a Human Decision, is left alone: it comes back into one of these. */
-export const followsDependencies = (task) => STACKED.has(task.phase);
+export const followsDependencies = (task) => phaseOf(task).stacked === true;
 
 /** The keybinding actions: only a published Task can be blocked; a re-run needs a Task that has started and is not merged or abandoned. */
 export const isBlockable = (task) => task.phase === 'published';
-const RERUNNABLE = new Set(['implement', 'review', 'published', 'refresh', 'blocking', 'blocked', 'reconciling', 'manual']);
-export const isRerunnable = (task) => RERUNNABLE.has(task.phase);
+export const isRerunnable = (task) => phaseOf(task).rerunnable === true;
 
 // ---- shared steps --------------------------------------------------------------------------------------------------------------------------
 
@@ -85,15 +90,15 @@ function resumeAt(task, phase) {
 
 function changed(ctx, task, message) {
   ctx.save();
-  ctx.log(`${keyOf(task)}: ${message}`);
+  ctx.log(`${taskKey(task)}: ${message}`);
 }
 
 // ---- starting ------------------------------------------------------------------------------------------------------------------------------
 
 /** A Task whose dependencies have not all passed review (`pending` ids): recorded WAITING, shown in `workspaceId` (no worktree). */
 export function addWaiting(ctx, { handoff, def, workspaceId }, pending) {
-  const task = { slug: handoff.slug, taskId: def.id, handoffKey: handoffKeyOf(handoff), phase: 'waiting', workspaceId };
-  ctx.state.tasks[keyOf(task)] = task;
+  const task = { ...taskRef(handoff, def), handoffKey: handoffKeyOf(handoff), phase: 'waiting', workspaceId };
+  ctx.state.tasks[taskKey(task)] = task;
   changed(ctx, task, `waits for ${pending.join(', ')} to pass review`);
 }
 
@@ -102,8 +107,8 @@ export function addWaiting(ctx, { handoff, def, workspaceId }, pending) {
  * built on. With `conflict` (its dependencies' reviewed heads conflict when merged, so there is no base) it is a Blocked Run at `commit`.
  */
 export function begin(ctx, { handoff, def }, { base, branch, path, workspaceId, depHeads, conflict, commit }) {
-  const task = { slug: handoff.slug, taskId: def.id, handoffKey: handoffKeyOf(handoff), base: conflict ? null : base, branch, path, workspaceId, phase: 'implement', step: null, depHeads };
-  ctx.state.tasks[keyOf(task)] = task;
+  const task = { ...taskRef(handoff, def), handoffKey: handoffKeyOf(handoff), base: conflict ? null : base, branch, path, workspaceId, phase: 'implement', step: null, depHeads };
+  ctx.state.tasks[taskKey(task)] = task;
   if (conflict) return blockOnConflict(ctx, task, conflict, commit);
   changed(ctx, task, `started at ${base.slice(0, 8)}`);
 }
@@ -139,7 +144,7 @@ export function publish(ctx, task, commit, open) {
   task.step = null;
   task.phase = 'published';
   ctx.save();
-  ctx.log(`published ${keyOf(task)} at ${commit.slice(0, 8)}: ${pr.url}`);
+  ctx.log(`published ${taskKey(task)} at ${commit.slice(0, 8)}: ${pr.url}`);
 }
 
 /** A human merged the Task's PR (`pr` as the publisher's `prInfo`): the branch it landed in, the commit GitHub made, and the head merged. */
@@ -165,10 +170,10 @@ export function block(ctx, task, blocked, commit) {
   recordBlock(ctx, task, blocked, { commit, specRevision, title: def.title });
 }
 
-/** Record a Blocked Run judged at `{ commit, specRevision, title }`, under a new idempotency key. `block` without the spec lookup. */
+/** Record a Blocked Run judged at `{ commit, specRevision, title }`, under a new idempotency key (`attempt`). `block` without the spec lookup. */
 export function recordBlock(ctx, task, { kind, findings, questions = [], maxLoops, patch, published }, { commit, specRevision, title }) {
   task.blockSeq = (task.blockSeq ?? 0) + 1;
-  task.pendingBlock = { kind, findings, questions, commit, keyCommit: `${commit}#${task.blockSeq}`, specRevision, title, maxLoops, patch, published };
+  task.pendingBlock = { kind, findings, questions, commit, attempt: task.blockSeq, specRevision, title, maxLoops, patch, published };
   task.phase = 'blocking';
   task.step = null;
   changed(ctx, task, `${kind}; Blocked Run`);
@@ -178,7 +183,7 @@ export function recordBlock(ctx, task, { kind, findings, questions = [], maxLoop
 export function blockOnConflict(ctx, task, conflict, commit) {
   task.refreshPending = true;
   delete task.resume;
-  ctx.log(`${keyOf(task)}: merging ${conflict.branches.join(', ')} conflicts`);
+  ctx.log(`${taskKey(task)}: merging ${conflict.branches.join(', ')} conflicts`);
   block(ctx, task, dependencyConflictBlock(conflict), commit);
 }
 
@@ -189,7 +194,7 @@ export function postBlock(ctx, task) {
     sent = sendBlockedRun(ctx, task);
   } catch (error) {
     if (!(error instanceof InboxError)) throw error;
-    ctx.log(`${keyOf(task)}: ${error.message}; the Blocked Run will be posted again on the next poll`);
+    ctx.log(`${taskKey(task)}: ${error.message}; the Blocked Run will be posted again on the next poll`);
     return false;
   }
   const { reply, summary } = sent;
@@ -201,7 +206,7 @@ export function postBlock(ctx, task) {
   task.phase = 'blocked';
   changed(ctx, task, `Blocked Run (${task.blocked.kind}) posted to the Inbox thread ${reply.threadId}`);
   try {
-    ctx.herdr.notify(`${keyOf(task)} needs a decision`, summary);
+    ctx.herdr.notify(`${taskKey(task)} needs a decision`, summary);
   } catch (error) {
     ctx.log(`could not raise a Herdr notification: ${error.message}`);
   }
@@ -214,7 +219,7 @@ const DECISION_PHASE = { abandon: 'abandoning', manual: 'manual', reconcile: 're
 
 /** A Decision Maker answered the Blocked Run: `choice` (`reconcile`, `manual`, `abandon`) and the `answers` as `[{ prompt, answer }]`. Shown RECONCILING at once. */
 export function decisionTaken(ctx, task, { choice, answers }) {
-  task.decision = { messageId: task.blocked.messageId, choice, findings: task.blocked.findings ?? [], answers, headBefore: ctx.g.revParse(task.branch) };
+  task.decision = { messageId: task.blocked.messageId, choice, findings: task.blocked.findings ?? [], answers, headBefore: ctx.git.revParse(task.branch) };
   delete task.blocked;
   task.phase = DECISION_PHASE[choice];
   changed(ctx, task, `Human Decision on ${task.decision.messageId}: ${choice}`);
@@ -230,8 +235,8 @@ export function scribeDropped(ctx, task, problem) {
   if (task.decision.scribeAttempts < MAX_SCRIBE_ATTEMPTS) return changed(ctx, task, `the Scribe's work was dropped (${problem}); it runs again on the next poll`);
   const { findings } = task.decision;
   delete task.decision;
-  ctx.log(`${keyOf(task)}: the Scribe's work was dropped ${MAX_SCRIBE_ATTEMPTS} times (${problem})`);
-  block(ctx, task, blockWithoutPatch('scribe_failed', [...findings, `The Scribe could not record the decision after ${MAX_SCRIBE_ATTEMPTS} tries: ${problem}`]), ctx.g.revParse(task.branch));
+  ctx.log(`${taskKey(task)}: the Scribe's work was dropped ${MAX_SCRIBE_ATTEMPTS} times (${problem})`);
+  block(ctx, task, blockWithoutPatch('scribe_failed', [...findings, `The Scribe could not record the decision after ${MAX_SCRIBE_ATTEMPTS} tries: ${problem}`]), ctx.git.revParse(task.branch));
 }
 
 /**
@@ -243,10 +248,10 @@ export function scribeRecorded(ctx, task) {
     try {
       ctx.publisher.removeReadyLabel(task.prNumber);
     } catch (error) {
-      ctx.log(`${keyOf(task)}: could not remove ready_to_merge: ${error.message}`);
+      ctx.log(`${taskKey(task)}: could not remove ready_to_merge: ${error.message}`);
     }
   }
-  task.specCommit = ctx.g.revParse(task.branch);
+  task.specCommit = ctx.git.revParse(task.branch);
   task.base ??= task.decision.headBefore; // a dependency conflict never had a base (its refresh makes one)
   resumeAt(task, 'implement');
   changed(ctx, task, `decision recorded in the spec at ${task.specCommit.slice(0, 8)}; restarting at implementation`);
@@ -320,11 +325,10 @@ export function reportTaskState(ctx, task) {
   const state = stateOf(task);
   if (!state || task.reportedState === state) return;
   try {
-    ctx.herdr.reportState(task.workspaceId, state);
-    ctx.herdr.rename(task.workspaceId, workspaceLabel(task.slug, task.taskId, state));
+    ctx.herdr.showState(task.workspaceId, state, workspaceLabel(task, state));
     task.reportedState = state;
     ctx.save();
   } catch (error) {
-    ctx.log(`could not report ${state} for ${keyOf(task)}: ${error.message}`);
+    ctx.log(`could not report ${state} for ${taskKey(task)}: ${error.message}`);
   }
 }

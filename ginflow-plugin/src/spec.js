@@ -3,14 +3,14 @@
 import { loadProtocol } from './protocol.js';
 import { criteriaText, readTaskGraph } from './task-graph.js';
 
-/** One poll's reader of Shaped Specs over `g` (the Git adapter); `state` gives each Task's handoff. */
-export function createSpecs(g, state) {
+/** One poll's reader of Shaped Specs over `git` (the Git adapter); `state` gives each Task's handoff. */
+export function createSpecs(git, state) {
   const memo = new Map();
   const once = (key, read) => {
     if (!memo.has(key)) memo.set(key, read());
     return memo.get(key);
   };
-  const show = (commit, path) => once(`show ${commit}:${path}`, () => g.show(commit, path));
+  const show = (commit, path) => once(`show ${commit}:${path}`, () => git.show(commit, path));
   const graph = (commit, path) => once(`graph ${commit}:${path}`, () => readTaskGraph(show(commit, path)).spec);
 
   return {
@@ -33,9 +33,9 @@ export function createSpecs(g, state) {
         text: show(at, handoff.path),
         spec,
         def,
-        specRevision: once(`blob ${at}:${handoff.path}`, () => g.revParse(`${at}:${handoff.path}`)),
+        specRevision: once(`blob ${at}:${handoff.path}`, () => git.revParse(`${at}:${handoff.path}`)),
         criteria: criteriaText(spec.body, def.acceptance),
-        protocol: once(`protocol ${handoff.commit}`, () => loadProtocol(g, handoff.commit)),
+        protocol: once(`protocol ${handoff.commit}`, () => loadProtocol(git, handoff.commit)),
       };
     },
   };
