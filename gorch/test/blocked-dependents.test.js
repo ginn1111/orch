@@ -22,7 +22,7 @@ const FOLLOWUP = 'docs/shaped/auth-refresh-followup-1.md';
 const branch = (id) => `feat/auth-refresh/${id}`;
 const task = (id, dependsOn, acceptance = []) => ({ id, title: `Task ${id}`, ...(dependsOn ? { dependsOn } : {}), acceptance });
 const spec = (...tasks) => specText({ tasks });
-const state = (id) => w.workspaces().find((ws) => ws.label.startsWith(`auth-refresh/${id} `))?.tokens.state;
+const state = (id) => w.workspaces().find((ws) => ws.label === `auth-refresh/${id}`)?.tokens.state;
 const asked = (id) => w.inboxMessages().filter((m) => m.thread === `ginflow/auth-refresh/${id}`);
 const escalate = () => reviewer('escalate', { decision_boundaries: [] }); // the Blocked Run with the standard choices
 

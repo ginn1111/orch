@@ -34,7 +34,25 @@ describe('handoff', () => {
     const [workspace] = w.workspaces();
     assert.equal(workspace.path, `${w.dirs.repo}/.worktrees/auth-refresh/api`);
     assert.equal(workspace.tokens.state, 'EXECUTING');
-    assert.match(workspace.label, /auth-refresh\/api \[EXECUTING\]/);
+    assert.equal(workspace.label, 'auth-refresh/api');
+  });
+
+  it('keeps the workspace label for the whole life and reports state, step, loop and PR as tokens once per change', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('pass'));
+    const reports = () => w.calls('herdr').filter((c) => c.argv[0] === 'workspace' && c.argv[1] === 'report-metadata' && c.argv[2] === 'w1'); // the Task Workspace; the Parent PR has its own
+    const tokens = (n = -1) => Object.fromEntries(reports().at(n).argv.filter((_, i, all) => all[i - 1] === '--token').map((t) => t.split(/=(.*)/s).slice(0, 2)));
+
+    await w.poll();
+    assert.ok(reports().length >= 1);
+    assert.equal(tokens().state, 'READY_TO_MERGE');
+    assert.equal(tokens().loop, '1/3');
+    assert.match(tokens().pr, /^https?:\/\//);
+    const reported = reports().length;
+    await w.poll();
+    assert.equal(reports().length, reported); // nothing changed: nothing reported
+    assert.equal(w.workspaces()[0].label, 'auth-refresh/api');
+    assert.equal(w.calls('herdr').filter((c) => c.argv[1] === 'rename' && c.argv[2] === 'w1').length, 0);
   });
 
   it('ignores a spec in draft', async () => {

@@ -66,7 +66,8 @@ export function reportParentPrState(ctx, handoff) {
   if (!state || handoff.parentPr.reportedState === state) return;
   try {
     handoff.parentPr.workspaceId ??= ctx.herdr.createWorkspace({ label: `${handoff.slug} [${state}]` });
-    ctx.herdr.showState(handoff.parentPr.workspaceId, state, `${handoff.slug} [${state}]`);
+    ctx.herdr.reportTokens(handoff.parentPr.workspaceId, { state });
+    ctx.herdr.renameWorkspace(handoff.parentPr.workspaceId, `${handoff.slug} [${state}]`);
     handoff.parentPr.reportedState = state;
     ctx.save();
   } catch (error) {

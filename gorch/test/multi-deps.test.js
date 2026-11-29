@@ -28,7 +28,7 @@ const joined = (order = ['a', 'b']) =>
     ],
   });
 const prFor = (head) => w.prs().find((pr) => pr.head === head);
-const workspaceOf = (id) => w.workspaces().find((ws) => ws.label.startsWith(`auth-refresh/${id} `));
+const workspaceOf = (id) => w.workspaces().find((ws) => ws.label === `auth-refresh/${id}`);
 const cWorktree = () => `${w.dirs.repo}/.worktrees/auth-refresh/c`;
 const requestsFor = (id) => w.cao.requests.filter((r) => r.working_directory.endsWith(`/${id}`));
 const parents = (rev) => w.git('rev-list', '--parents', '-n', '1', rev).split(' ').slice(1);

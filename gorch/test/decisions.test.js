@@ -20,7 +20,7 @@ const BRANCH = 'feat/auth-refresh/api';
 const SPEC = 'docs/shaped/auth-refresh.md';
 const worktree = () => `${w.dirs.repo}/.worktrees/auth-refresh/api`;
 const agents = () => w.cao.requests.map((r) => r.agent.replace('ginflow-', ''));
-const state = () => w.workspaces().find((ws) => ws.label.startsWith('auth-refresh/api '))?.tokens.state;
+const state = () => w.workspaces().find((ws) => ws.label === 'auth-refresh/api')?.tokens.state;
 const reads = () => w.inboxCalls().filter((c) => c.argv[2] === 'read_thread');
 const noQuestionBlocked = () => w.cao.queue(implementer(), reviewer('escalate', { decision_boundaries: [] })); // the three standard choices
 
@@ -381,7 +381,7 @@ describe('abandon', () => {
     w.shape({ text: stacked() });
     w.cao.queue(implementer(), reviewer('escalate', { decision_boundaries: [] }));
     await w.poll();
-    assert.equal(w.workspaces().find((ws) => ws.label.startsWith('auth-refresh/client')).tokens.state, 'WAITING');
+    assert.equal(w.workspaces().find((ws) => ws.label === 'auth-refresh/client').tokens.state, 'WAITING');
     w.answer('msg_1', [CHOICES.abandon]);
 
     await w.poll();

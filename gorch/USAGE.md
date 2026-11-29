@@ -112,8 +112,18 @@ flowchart LR
 
 1. On a dedicated branch (never `main`), copy `.ginflow/templates/shaped.md` to `docs/shaped/{slug}.md`. Fill in `slug`, the `tasks` (`id`, `title`, `acceptance`, optional `depends_on`) and the acceptance criteria (`**AC-n**`).
 2. Commit it with `status: shaped`. That commit is the handoff; the branch becomes the Parent Branch.
-3. On the next Poll each Task gets a branch `feat/{slug}/{task_id}`, a worktree `.worktrees/{slug}/{task_id}` and a Herdr workspace labelled `{slug}/{task_id} [STATE]`.
-4. Follow the Task's status in its workspace label:
+3. On the next Poll each Task gets a branch `feat/{slug}/{task_id}`, a worktree `.worktrees/{slug}/{task_id}` and a Herdr workspace labelled `{slug}/{task_id}`. The label never changes.
+4. Follow the Task's status on the workspace's second sidebar line (turn it on with the snippet below). The plugin reports four tokens, once per change: `$state`, `$step` (the running role, or `-`), `$loop` (review loop as `n/max`, or `-`) and `$pr` (the PR URL, or `-`).
+
+   ```toml
+   [ui.sidebar.spaces]
+   rows = [
+     "$label",
+     "$state  $step  $loop  $pr",
+   ]
+   ```
+
+   `$state` is one of:
 
    | Status | Meaning |
    | --- | --- |

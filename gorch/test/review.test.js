@@ -160,7 +160,7 @@ describe('Blocked Run on escalate', () => {
     await w.poll();
     const [workspace] = w.workspaces();
     assert.equal(workspace.tokens.state, 'NEED_DECISION');
-    assert.match(workspace.label, /auth-refresh\/api \[NEED_DECISION\]/);
+    assert.equal(workspace.label, 'auth-refresh/api');
     assert.equal(notifications().length, 1);
     assert.match(notifications()[0].argv.join(' '), /auth-refresh\/api/);
   });
