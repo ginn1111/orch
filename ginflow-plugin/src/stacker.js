@@ -18,6 +18,7 @@ import {
   addWaiting,
   begin,
   blockOnConflict,
+  blockOnAbandoned,
   followsDependencies,
   hasPassedReview,
   hasReviewedHead,
@@ -33,8 +34,14 @@ import {
 
 // ---- dependencies --------------------------------------------------------------------------------------------------------------------------
 
+/** The ids `def` depends on, in graph order, without the ones a Decision Maker dropped (`task.droppedDeps`, after `dependency_abandoned`). */
+const dependencyIds = (ctx, slug, def) => {
+  const dropped = ctx.state.tasks[taskKey(slug, def.id)]?.droppedDeps ?? [];
+  return def.dependsOn.filter((id) => !dropped.includes(id));
+};
+
 /** The state records of the Tasks `def` depends on, in graph order (undefined for one not started yet). */
-const dependencyRecords = (ctx, slug, def) => def.dependsOn.map((id) => ctx.state.tasks[taskKey(slug, id)]);
+const dependencyRecords = (ctx, slug, def) => dependencyIds(ctx, slug, def).map((id) => ctx.state.tasks[taskKey(slug, id)]);
 
 const defOf = (ctx, task) => ctx.specs.shaped(ctx.state.handoffs[task.handoffKey]).tasks.find((t) => t.id === task.taskId);
 
@@ -167,7 +174,7 @@ export function startTasks(ctx) {
       const existing = ctx.state.tasks[key];
       if (existing && existing.phase !== 'waiting') continue;
       const dependencies = dependencyRecords(ctx, handoff.slug, def);
-      const pending = def.dependsOn.filter((id, i) => !hasPassedReview(dependencies[i]));
+      const pending = dependencyIds(ctx, handoff.slug, def).filter((id, i) => !hasPassedReview(dependencies[i]));
       if (pending.length > 0) {
         if (!existing) addWaiting(ctx, { handoff, def, workspaceId: openWaitingWorkspace(ctx, { slug: handoff.slug, taskId: def.id }) }, pending);
         continue;
@@ -183,6 +190,36 @@ export function startTasks(ctx) {
       }
     }
   }
+}
+
+/** The ids of the Task's dependencies (dropped ones excluded) that are abandoned. */
+export const abandonedDependencies = (ctx, task) => dependencyIds(ctx, task.slug, defOf(ctx, task)).filter((id) => ctx.state.tasks[taskKey(task.slug, id)]?.phase === 'abandoned');
+
+/**
+ * Every Task directly stacked on an abandoned Task (waiting, or started and following its dependencies) becomes a Blocked Run
+ * (`dependency_abandoned`). Dependents further down keep waiting: their own dependency is not abandoned. A Task already a Blocked Run is
+ * not posted again, so a repeated poll posts nothing new. One Task's failure is logged; the others go on.
+ */
+export function blockDependents(ctx) {
+  for (const task of Object.values(ctx.state.tasks)) {
+    if (task.phase !== 'waiting' && !followsDependencies(task)) continue;
+    try {
+      const abandonedIds = abandonedDependencies(ctx, task);
+      if (abandonedIds.length > 0) blockOnAbandoned(ctx, task, abandonedIds);
+    } catch (error) {
+      ctx.log(`could not block ${taskKey(task.slug, task.taskId)} on its abandoned dependency: ${error.message}; will retry on the next poll`);
+    }
+  }
+}
+
+/**
+ * A Task being abandoned by a Follow-up decision has no worktree yet when it never started: give it one on the Parent Branch's shaped
+ * commit, where the Scribe drafts the Follow-up Spec. Returns what the Task record takes.
+ */
+export function openFollowUpWorktree(ctx, task) {
+  const handoff = ctx.state.handoffs[task.handoffKey];
+  closeWaitingWorkspace(ctx, task);
+  return ensureTaskWorktree(ctx, { slug: task.slug, taskId: task.taskId, base: handoff.commit });
 }
 
 /**

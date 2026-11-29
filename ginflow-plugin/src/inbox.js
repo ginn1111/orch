@@ -14,8 +14,11 @@ export class InboxRefused extends InboxError {}
 
 const CALL_TIMEOUT_MS = 60_000;
 
-/** The three choices offered by a Blocked Run that has no Decision Boundary question. Answers are matched against these labels. */
-export const CHOICES = { narrow: 'Narrow the spec', manual: 'Fix it manually', abandon: 'Abandon' };
+/** The choices offered by a Blocked Run that has no Decision Boundary question (the first three) and by an abandoned dependency (the last two). Answers are matched against these labels. */
+export const CHOICES = { narrow: 'Narrow the spec', manual: 'Fix it manually', abandon: 'Abandon', dropDependency: 'Drop dependency', followUp: 'Follow-up' };
+
+/** The choices of a `dependency_abandoned` Blocked Run: abandon this Task too, remove the abandoned dependency, or defer its work to a Follow-up Spec. */
+export const DEPENDENCY_ABANDONED_CHOICES = [CHOICES.abandon, CHOICES.dropDependency, CHOICES.followUp];
 
 /**
  * A question's state as the Inbox words it, normalised to `open`, `picked_unsent` ("picked, not sent"), `sent`, `closed` or `other`.

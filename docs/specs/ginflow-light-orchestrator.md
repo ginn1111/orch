@@ -99,7 +99,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 46. As a Decision Maker, I want decisions that add work or widen the Allowed File Scope recorded as deferred in the current spec and written up as a draft Follow-up Spec, while the current Task restarts without that work, so that new scope never slips into the current PRs and the current Task is never left stuck.
 47. As a Decision Maker, I want a Follow-up Spec to run only after I copy it onto its own shaping branch and mark it `shaped` there, with its own Task Graph, branches, and PRs, so that I control when new work starts and a task branch never becomes a Parent Branch.
 48. As a Decision Maker, I want *fix it manually* to let me attach to the Task's worktree through Herdr, commit, and have the Review Gate run again, so that I can unblock small problems myself.
-49. As a Decision Maker, I want *abandon* to resolve the thread, remove the worktree, and delete the unpublished branch, while dependent Tasks never start, so that dropped work leaves nothing behind.
+49. As a Decision Maker, I want *abandon* to resolve the thread, remove the worktree, and delete the unpublished branch, while each Task that directly depends on it becomes a Blocked Run for me to resolve (transitive dependents keep waiting), so that dropped work leaves nothing behind and no Task is stuck silently.
 50. As a Decision Maker, I want a spec update to restart that Task from implementation, so that the new decision is built and reviewed.
 51. As an operator, I want Blocked Run commits treated as disposable and recoverable by rerunning from the Shaped Spec, so that my machine needs no extra backup remote.
 
@@ -235,7 +235,11 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   - the Scribe's commit may change only files under `docs/shaped/`, must leave the current spec a valid Task Graph that still holds this Task, and any other spec it writes must stay `status: draft`. A commit that breaks this is reset and the Scribe runs again; after three, the Task becomes a Blocked Run of kind `scribe_failed`, with no patch;
   - *add scope*: the Scribe records the deferred work in the current spec on the Task branch and writes a draft Follow-up Spec; the Task restarts at implementation without that work. The Follow-up Spec runs only after a human copies it onto its own shaping branch and marks it `shaped` there;
   - *fix manually*: the human commits in the worktree, and the Review Gate runs again;
-  - *abandon*: the plugin resolves the thread, removes the worktree, and deletes the unpublished branch.
+  - *abandon*: the plugin resolves the thread, removes the worktree, and deletes the unpublished branch. Tasks that depend on the Abandoned Task are not abandoned with it: each direct dependent (waiting, or started) becomes a Blocked Run of kind `dependency_abandoned`, posted once to its own Inbox thread. Transitive dependents keep waiting until their own dependency is resolved. The Decision Maker picks one of:
+    - *abandon*: the dependent is abandoned too, and its own dependents go through the same flow;
+    - *drop dependency*: the abandoned Task is removed from the dependent's dependencies, and the dependent is stacked on its remaining dependencies, or on the Parent Branch when it has none (a Task already started merges its remaining dependencies' reviewed heads and is reviewed again);
+    - *follow-up*: the Scribe drafts a Follow-up Spec for the dependent's work, and the dependent is abandoned (its branch is kept, as it holds the draft).
+    An abandoned or followed-up Task no longer counts toward Parent PR readiness.
 - **Task PR**:
   - base: the Parent Branch (no dependencies), the dependency's branch (one dependency), or the Parent Branch with `Merge after: <PR URLs>` in the body (several dependencies);
   - `ready_to_merge` applies only to a reviewed head under the current Shaped Spec.
@@ -292,7 +296,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   - the patch reaches the Inbox in the message body, never as an attachment;
   - a picked-but-unsent Inbox answer triggers nothing;
   - an answered Inbox thread applies exactly one decision of each kind: narrow, Follow-up Spec, fix manually, abandon;
-  - dependent Tasks wait behind a Blocked Run, and an abandoned Task's dependents never start;
+  - dependent Tasks wait behind a Blocked Run, and each direct dependent of an abandoned Task becomes a `dependency_abandoned` Blocked Run, once, and its transitive dependents keep waiting;
   - blocking a published Task removes `ready_to_merge`, holds its dependents, then merges the new reviewed head into them without a force-push and re-reviews them;
   - a dependency PR merge retargets the PRs stacked on it;
   - Drift appears in the task PR body even when the Reviewer omits it, and blocks nothing;

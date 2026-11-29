@@ -1,7 +1,7 @@
 // Blocked Run: work that must stop is held in the Plannotator Inbox and never reaches GitHub (no push, no PR created or updated).
 // This module says what a Blocked Run asks and sends it; `task-lifecycle.js` records it (`block`, phase `blocking`) and, once the Inbox has
 // taken it (`postBlock`), makes the Task `blocked`. So an unreachable Inbox changes nothing and a retry never re-runs the review.
-// Kinds: escalate, loops_exhausted, dependency_conflict (`patch: false`), scribe_failed (`patch: false`), change_requested (a blocked published Task).
+// Kinds: escalate, loops_exhausted, dependency_conflict (`patch: false`), scribe_failed (`patch: false`), dependency_abandoned (`patch: false`), change_requested (a blocked published Task).
 
 export const MAX_PATCH_CHARS = 200_000;
 
@@ -10,6 +10,7 @@ const SUMMARY = {
   loops_exhausted: (task, title, maxLoops) => `Task ${task.taskId} (${title}) still has defects after ${maxLoops} review loops.`,
   dependency_conflict: (task, title) => `Task ${task.taskId} (${title}) could not take its dependencies' reviewed work: it conflicts when merged.`,
   scribe_failed: (task, title) => `The Scribe could not record the Human Decision for Task ${task.taskId} (${title}).`,
+  dependency_abandoned: (task, title) => `Task ${task.taskId} (${title}) depends on a Task that was abandoned.`,
   change_requested: (task, title) => `A change was requested to the published work of Task ${task.taskId} (${title}).`,
 };
 

@@ -265,7 +265,7 @@ describe('the Decision Maker fixes the blocked published Task by hand', () => {
     assert.deepEqual(prFor(API).labels, ['ready_to_merge']);
   });
 
-  it('abandoning a blocked published Task leaves its dependents held for good', async () => {
+  it('abandoning a blocked published Task makes its dependent a Blocked Run', async () => {
     await publishedStack();
     await block();
     await w.poll();
@@ -273,7 +273,8 @@ describe('the Decision Maker fixes the blocked published Task by hand', () => {
     await w.poll();
     await w.poll();
     assert.deepEqual(prFor(CLIENT).labels, []);
-    assert.equal(workspace('client').tokens.state, 'WAITING');
+    assert.equal(workspace('client').tokens.state, 'NEED_DECISION');
+    assert.match(w.inboxMessages().at(-1).body, /depends on a Task that was abandoned/);
   });
 });
 

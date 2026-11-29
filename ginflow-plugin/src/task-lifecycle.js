@@ -15,7 +15,7 @@
 //     (`refreshPending`, after a dependency conflict) goes through `refresh` first, then resumes.
 import { join } from 'node:path';
 import { blockWithoutPatch, dependencyConflictBlock, sendBlockedRun } from './blocked-run.js';
-import { InboxError } from './inbox.js';
+import { DEPENDENCY_ABANDONED_CHOICES, InboxError } from './inbox.js';
 
 // ---- identity ------------------------------------------------------------------------------------------------------------------------------
 
@@ -102,7 +102,9 @@ export function addWaiting(ctx, { handoff, def, workspaceId }, pending) {
  * built on. With `conflict` (its dependencies' reviewed heads conflict when merged, so there is no base) it is a Blocked Run at `commit`.
  */
 export function begin(ctx, { handoff, def }, { base, branch, path, workspaceId, depHeads, conflict, commit }) {
+  const previous = ctx.state.tasks[taskKey(handoff.slug, def.id)]; // a waiting record: what a Blocked Run and its decision left stays
   const task = { slug: handoff.slug, taskId: def.id, handoffKey: handoffKeyOf(handoff), base: conflict ? null : base, branch, path, workspaceId, phase: 'implement', step: null, depHeads };
+  for (const field of ['droppedDeps', 'blockSeq']) if (previous?.[field] !== undefined) task[field] = previous[field];
   ctx.state.tasks[keyOf(task)] = task;
   if (conflict) return blockOnConflict(ctx, task, conflict, commit);
   changed(ctx, task, `started at ${base.slice(0, 8)}`);
@@ -182,6 +184,20 @@ export function blockOnConflict(ctx, task, conflict, commit) {
   block(ctx, task, dependencyConflictBlock(conflict), commit);
 }
 
+/**
+ * A Task directly stacked on abandoned Tasks (`abandonedIds`): a Blocked Run, kind `dependency_abandoned`, asking whether to abandon it
+ * too, drop the dependency, or defer its work to a Follow-up Spec. A hold no longer applies once it is a Blocked Run.
+ */
+export function blockOnAbandoned(ctx, task, abandonedIds) {
+  const { handoff, def } = ctx.specs.ofTask(task);
+  const published = task.phase === 'published';
+  delete task.held;
+  const prompt = `Task ${task.taskId} (${def.title}) depends on abandoned Task ${abandonedIds.join(', ')}. How should it go on?`;
+  const findings = abandonedIds.map((id) => `Abandoned dependency: ${id}`);
+  ctx.log(`${keyOf(task)}: depends on abandoned ${abandonedIds.join(', ')}`);
+  block(ctx, task, { kind: 'dependency_abandoned', findings, questions: [{ prompt, choices: DEPENDENCY_ABANDONED_CHOICES }], patch: false, published }, task.branch ? ctx.g.revParse(task.branch) : handoff.commit);
+}
+
 /** Post the pending Blocked Run. True once the Inbox has it (NEED_DECISION, a Herdr notification); an unreachable or refusing Inbox changes nothing. */
 export function postBlock(ctx, task) {
   let sent;
@@ -210,11 +226,11 @@ export function postBlock(ctx, task) {
 
 // ---- Human Decisions -----------------------------------------------------------------------------------------------------------------------
 
-const DECISION_PHASE = { abandon: 'abandoning', manual: 'manual', reconcile: 'reconciling' };
+const DECISION_PHASE = { abandon: 'abandoning', manual: 'manual', reconcile: 'reconciling', followup: 'reconciling' };
 
 /** A Decision Maker answered the Blocked Run: `choice` (`reconcile`, `manual`, `abandon`) and the `answers` as `[{ prompt, answer }]`. Shown RECONCILING at once. */
 export function decisionTaken(ctx, task, { choice, answers }) {
-  task.decision = { messageId: task.blocked.messageId, choice, findings: task.blocked.findings ?? [], answers, headBefore: ctx.g.revParse(task.branch) };
+  task.decision = { messageId: task.blocked.messageId, choice, findings: task.blocked.findings ?? [], answers, headBefore: task.branch ? ctx.g.revParse(task.branch) : null };
   delete task.blocked;
   task.phase = DECISION_PHASE[choice];
   changed(ctx, task, `Human Decision on ${task.decision.messageId}: ${choice}`);
@@ -259,7 +275,42 @@ export function manualFixed(ctx, task, { head, base }) {
   changed(ctx, task, `manual fix committed at ${head.slice(0, 8)}; Review Gate runs again`);
 }
 
-/** Abandoned for good; Tasks stacked on it never leave WAITING. */
+/**
+ * The Decision Maker dropped the abandoned dependencies `ids` of the Task. One that never started waits again, and starts stacked on its
+ * remaining dependencies, or on the Parent Branch with none. A started one merges its remaining dependencies' reviewed heads (what it already
+ * built stays in its branch: a pushed branch only moves forward) and is reviewed again, which retargets its PR.
+ */
+export function dependencyDropped(ctx, task, ids) {
+  task.droppedDeps = [...(task.droppedDeps ?? []), ...ids];
+  delete task.blocked;
+  delete task.held;
+  if (!task.path) {
+    task.phase = 'waiting';
+    return changed(ctx, task, `dropped dependency ${ids.join(', ')}; waits to be stacked on its remaining dependencies`);
+  }
+  for (const id of ids) delete task.depHeads?.[id];
+  task.refreshPending = Object.keys(task.depHeads ?? {}).length > 0;
+  resumeAt(task, task.reviewedCommit ? 'review' : 'implement');
+  changed(ctx, task, `dropped dependency ${ids.join(', ')}; restacking`);
+}
+
+/** A Task with no worktree yet got one for the Scribe (a Follow-up decision): the Scribe's commit is judged against its head. */
+export function scribeWorktreeOpened(ctx, task, { workspaceId, path, branch }) {
+  Object.assign(task, { workspaceId, path, branch });
+  delete task.reportedState; // the new workspace shows the state afresh
+  task.decision.headBefore = ctx.g.revParse(branch);
+  changed(ctx, task, `worktree opened for the Scribe at ${task.decision.headBefore.slice(0, 8)}`);
+}
+
+/** The Scribe drafted the Follow-up Spec on the Task branch: the Task is abandoned, and its branch stays, as it holds the draft. */
+export function followUpRecorded(ctx, task) {
+  task.step = null;
+  task.decision.keepBranch = true;
+  task.phase = 'abandoning';
+  changed(ctx, task, 'Follow-up Spec drafted; abandoning the Task');
+}
+
+/** Abandoned for good (a Task stacked on it becomes a Blocked Run, kind `dependency_abandoned`, and never leaves it by itself). */
 export function abandoned(ctx, task) {
   task.phase = 'abandoned';
   delete task.decision;

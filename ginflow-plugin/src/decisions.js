@@ -7,12 +7,18 @@
 //               only enforces that the Scribe changes nothing outside `docs/shaped/`, that a Follow-up Spec stays a draft and that the
 //               current spec stays a valid Task Graph. A commit that breaks this is reset; after three, the Task is a Blocked Run (`scribe_failed`).
 //   manual      the human fixes the Task in its worktree (keybinding: `attach.js`); a new commit on the branch runs the Review Gate again.
-//   abandoning  resolve the thread, remove the worktree, delete the unpublished branch; then `abandoned`, which dependents never leave WAITING for.
+//   abandoning  resolve the thread, remove the worktree, delete the unpublished branch; then `abandoned`. Each Task directly stacked on it becomes a
+//               Blocked Run (`dependency_abandoned`, see `stacker.js`), answered with one of three choices:
+//                 Abandon          this Task is abandoned too (its own dependents go through the same flow);
+//                 Drop dependency  the abandoned Task leaves its dependencies; it is stacked on the rest, or on the Parent Branch;
+//                 Follow-up        the Scribe drafts a Follow-up Spec (a Task that never started gets a worktree for it first), then the
+//                                  Task is abandoned, its branch kept because it holds the draft.
 // Every Inbox failure changes nothing and is retried on the next poll.
 import { advanceStep, describeStep } from './cao.js';
-import { CHOICES, InboxError, questionState } from './inbox.js';
+import { CHOICES, DEPENDENCY_ABANDONED_CHOICES, InboxError, questionState } from './inbox.js';
 import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
-import { abandoned, decisionTaken, keyOf, manualFixed, scribeDropped, scribeRecorded } from './task-lifecycle.js';
+import { openFollowUpWorktree } from './stacker.js';
+import { abandoned, decisionTaken, dependencyDropped, followUpRecorded, keyOf, manualFixed, scribeDropped, scribeRecorded, scribeWorktreeOpened } from './task-lifecycle.js';
 import { readTaskGraph } from './task-graph.js';
 import { parseFrontmatter } from './yaml.js';
 
@@ -54,8 +60,25 @@ function checkDecision(ctx, task) {
   }
   if (!questions) return;
   const picked = questions.flatMap((q) => q.answer.selected ?? []).map(normalizeChoice);
+  const answers = questions.map((q) => ({ prompt: q.prompt ?? q.q ?? '', answer: answerText(q.answer) }));
+  if (task.blocked.kind === 'dependency_abandoned') {
+    // Only the three choices count: an answer that picks none of them decides nothing.
+    const chosen = ['abandon', 'dropDependency', 'followUp'].find((name) => picked.includes(normalizeChoice(CHOICES[name])));
+    if (!chosen) return void ctx.log(`${keyOf(task)}: the answer picks none of ${DEPENDENCY_ABANDONED_CHOICES.join(', ')}; waiting for one`);
+    const abandonedIds = task.blocked.findings.map((f) => f.replace(/^Abandoned dependency: /, ''));
+    if (chosen === 'dropDependency') {
+      try {
+        ctx.inbox.resolveThread(task);
+      } catch (error) {
+        if (!(error instanceof InboxError)) throw error;
+        return void ctx.log(`${keyOf(task)}: ${error.message}; the decision will be applied on the next poll`);
+      }
+      return void dependencyDropped(ctx, task, abandonedIds);
+    }
+    return void decisionTaken(ctx, task, { choice: chosen === 'abandon' ? 'abandon' : 'followup', answers });
+  }
   const choice = picked.includes(normalizeChoice(CHOICES.abandon)) ? 'abandon' : picked.includes(normalizeChoice(CHOICES.manual)) ? 'manual' : 'reconcile';
-  decisionTaken(ctx, task, { choice, answers: questions.map((q) => ({ prompt: q.prompt ?? q.q ?? '', answer: answerText(q.answer) })) });
+  decisionTaken(ctx, task, { choice, answers });
 }
 
 /** Why the Scribe's commit is not acceptable, or null. */
@@ -71,6 +94,7 @@ function scribeProblem(ctx, task) {
     .map((line) => line.split('\t'))
     .map(([status, path]) => ({ status, path }));
   if (changed.length === 0) return 'it changed nothing under docs/shaped';
+  if (task.decision.choice === 'followup' && !changed.some(({ status, path }) => status === 'A' && path !== handoff.path)) return 'it drafted no Follow-up Spec (a new file under docs/shaped)';
   for (const { status, path } of changed) {
     if (path === handoff.path) {
       const graph = status === 'D' ? { ok: false, reason: 'the spec was deleted' } : readTaskGraph(ctx.g.show(head, path));
@@ -84,10 +108,11 @@ function scribeProblem(ctx, task) {
 }
 
 async function reconcile(ctx, task, scribeRequest) {
+  if (!task.path) scribeWorktreeOpened(ctx, task, openFollowUpWorktree(ctx, task)); // a Task that never started: the Scribe works on its own branch at the shaped commit
   const r = await advanceStep(ctx, task, 'scribe', () => scribeRequest(ctx, task));
   if (r.status !== 'completed') return void ctx.log(`${keyOf(task)}: ${describeStep('scribe', r)}`);
   const problem = scribeProblem(ctx, task);
-  if (!problem) return scribeRecorded(ctx, task);
+  if (!problem) return task.decision.choice === 'followup' ? followUpRecorded(ctx, task) : scribeRecorded(ctx, task);
   ctx.g.git('-C', task.path, 'reset', '--hard', task.decision.headBefore);
   scribeDropped(ctx, task, problem);
 }
@@ -103,6 +128,8 @@ function watchManualFix(ctx, task) {
 }
 
 const deleteBranch = (ctx, task) => {
+  if (!task.branch) return;
+  if (task.decision?.keepBranch) return ctx.log(`${keyOf(task)}: ${task.branch} holds the draft Follow-up Spec; the branch is left in place`);
   if (task.prUrl) return ctx.log(`${keyOf(task)}: ${task.branch} was published; the branch is left in place`);
   if (ctx.g.try('rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}`) !== null) ctx.g.git('branch', '-D', task.branch);
 };
@@ -119,5 +146,5 @@ export async function advanceDecision(ctx, task, scribeRequest) {
   if (task.phase === 'blocked') checkDecision(ctx, task);
   if (task.phase === 'reconciling') await reconcile(ctx, task, scribeRequest);
   else if (task.phase === 'manual') watchManualFix(ctx, task);
-  else if (task.phase === 'abandoning' && cleanUp(ctx, task, abandonSteps(ctx, task), 'abandon')) abandoned(ctx, task);
+  if (task.phase === 'abandoning' && cleanUp(ctx, task, abandonSteps(ctx, task), 'abandon')) abandoned(ctx, task);
 }

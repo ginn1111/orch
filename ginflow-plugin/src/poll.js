@@ -16,7 +16,7 @@ import { reportParentPrState, syncParentPr } from './parent-pr.js';
 import { implementerRequest, list, reviewerRequest, scribeRequest } from './prompts.js';
 import { createPublisher, renderTemplate } from './publisher.js';
 import { createSpecs } from './spec.js';
-import { followDependencies, pullRequestTarget, startTasks, takePublishedBranch } from './stacker.js';
+import { blockDependents, followDependencies, pullRequestTarget, startTasks, takePublishedBranch } from './stacker.js';
 import { acquireLock, loadState, saveState } from './state.js';
 import { block, implemented, isDeciding, keyOf, loopBack, postBlock, publish, reportTaskState } from './task-lifecycle.js';
 import { readTaskGraph } from './task-graph.js';
@@ -162,12 +162,14 @@ export async function poll(config, log = console.log) {
     const advanced = new Set();
     for (;;) {
       startTasks(ctx);
+      blockDependents(ctx);
       const ready = Object.entries(ctx.state.tasks).filter(([key, task]) => !advanced.has(key) && task.phase !== 'waiting');
       if (ready.length === 0) break;
       for (const [key, task] of ready) {
         advanced.add(key);
         try {
           await advanceTask(ctx, task);
+          if (task.phase === 'waiting') advanced.delete(key); // dropped a dependency: it may start in this poll
         } catch (error) {
           log(`${key}: ${error.message}; will retry on the next poll`);
         }
