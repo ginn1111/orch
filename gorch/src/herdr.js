@@ -1,5 +1,6 @@
-// Herdr adapter: the `herdr` CLI is the whole plugin API. Workspaces are worktree workspaces. A Task Workspace keeps its label for its whole
-// life (CAO finds it by label), and so do the Parent PR and rejected-spec workspaces; what changes is reported as workspace tokens, shown on a second sidebar line (see USAGE.md).
+// Herdr adapter: the `herdr` CLI is the whole plugin API. A Task Workspace (a worktree workspace) keeps its fixed label for its
+// whole life (CAO finds it by label), and so do the Parent PR and rejected-spec workspaces; what changes is reported as workspace tokens, shown on a
+// second sidebar line, and in a status pane (see USAGE.md). CAO opens each worker step as an agent tab inside the Task Workspace; tabs are listed, renamed and closed here.
 import { fileURLToPath } from 'node:url';
 import { run } from './git.js';
 

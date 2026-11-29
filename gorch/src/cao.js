@@ -50,7 +50,7 @@ export function createCao(config) {
           signal: abort.signal,
         });
         const json = await parse(res);
-        if (res.ok) return { status: 'completed', terminalId: json.terminal_id };
+        if (res.ok) return { status: 'completed' };
         return { status: 'error', error: json.detail?.message ?? json.detail ?? `HTTP ${res.status}` };
       } catch (error) {
         if (abort.signal.aborted) return { status: 'running' };
@@ -65,7 +65,7 @@ export function createCao(config) {
       if (res.status === 404) return { status: 'unknown' };
       const json = await parse(res);
       if (!res.ok) throw new Error(`CAO handoff-results returned HTTP ${res.status}`);
-      if (json.state === 'completed') return { status: 'completed', terminalId: json.terminal_id };
+      if (json.state === 'completed') return { status: 'completed' };
       if (json.state === 'error') return { status: 'error', error: json.error_message ?? 'step failed' };
       return { status: 'running' };
     },
@@ -102,6 +102,7 @@ function settle(dir, requires) {
   const result = readResult(dir);
   if (result.error) return { status: 'error', error: result.error };
   if (result.status === 'error') return { status: 'error', error: `the worker reported an error: ${result.summary}` };
+  if (result.status === 'question') return { status: 'completed', result, dir }; // a question needs no verdict: the caller blocks the Run on it
   const missing = requires.find((file) => !existsSync(join(dir, file)));
   if (missing) return { status: 'error', error: `the step finished without writing ${missing}` };
   return { status: 'completed', result, dir };
@@ -189,7 +190,6 @@ export async function advanceStep(ctx, task, role, buildRequest, { requires = []
   const judge = (r) => {
     if (r.status === 'running') return r;
     renameSettledTab(ctx, task);
-    if (r.status === 'completed' && r.terminalId && task.step.tabId && task.tabs?.[role]?.tabId === task.step.tabId) task.tabs[role].terminalId = r.terminalId;
     if (r.status !== 'completed') return clear(), r;
     const settled = settle(stepDir(ctx.config, task.step.jobId), requires);
     if (settled.status === 'error') clear();

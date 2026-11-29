@@ -9,7 +9,7 @@ Clicking a Task's Herdr workspace showed an idle shell, because CAO ran its work
 ## Considered Options
 
 - **CAO's Herdr backend alone:** each step gets its own `cao-…` workspace, separate from the Task Workspace, and it disappears when the step ends.
-- **Keep tmux and attach from a Task tab:** CAO records a step's terminal only when the step completes, so a running step can't be found.
+- **Keep tmux and attach from a tab in the Task Workspace:** CAO records a step's terminal only when the step completes, so a running step can't be found.
 - **Keep the state in the label:** a rename during a running step (for example a hold switching it to WAITING) breaks CAO's lookup.
 
 ## Consequences

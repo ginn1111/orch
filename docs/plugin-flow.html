@@ -163,7 +163,7 @@
           </svg>
         </div>
         <figcaption>
-          <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="2" fill="none" stroke="currentColor"/></svg>phase; the line under it is the Herdr status label</span>
+          <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="2" fill="none" stroke="currentColor"/></svg>phase; the line under it is the state shown in Herdr tokens</span>
           <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="2" fill="none" stroke="var(--decide)" stroke-width="1.5"/></svg>waits on a Decision Maker</span>
           <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="2" fill="none" stroke="var(--ok)" stroke-width="1.5"/></svg>on GitHub, ready_to_merge</span>
           <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="2" fill="var(--zone)" stroke="currentColor"/></svg>final; workspace closed</span>
@@ -187,7 +187,7 @@
 (() => {
   const NS = 'http://www.w3.org/2000/svg';
 
-  // Phases (task-lifecycle.js PHASES); `label` is the Herdr status label.
+  // Phases (task-lifecycle.js PHASES); `label` is the state shown in Herdr tokens.
   const nodes = {
     waiting:     { x: 40,  y: 130, w: 130, label: 'WAITING' },
     implement:   { x: 250, y: 130, w: 130, label: 'EXECUTING' },
@@ -243,7 +243,7 @@
     { id: 'lock', name: 'Take the poll lock', desc: 'Another Poll holds it: log "another poll is running; skipping" and exit. Nothing is observed, so that run is not a Poll.' },
     { id: 'load', name: 'Load state', desc: 'Read state.json, which holds only what Git, CAO, the Inbox and GitHub cannot tell, and connect to them and to Herdr.' },
     { id: 'handoff', name: 'Hand off shaped commits', desc: 'Each new status: shaped commit is recorded once. Shaped on the default branch, or an invalid Task Graph: rejected, nothing starts.' },
-    { id: 'reject', name: 'Show rejections', desc: 'A Herdr notification and a [REJECTED] workspace carrying the reason, until shown once.' },
+    { id: 'reject', name: 'Show rejections', desc: 'A Herdr notification and a fixed-label `· rejected` workspace whose status pane carries the reason and remedy, until shown once.' },
     { id: 'requests', name: 'Apply requests', desc: 'The block and rerun actions only append to requests.jsonl; the Poll applies them. One that fails goes back in the queue.', notes: ['block', 'rerun'] },
     { loop: true, caption: 'Task loop', note: 'Repeats until every Task that is not waiting has been advanced once. A Task that starts because its dependency just passed review is advanced in this same Poll.', stages: [
       { id: 'start', name: 'Start Tasks', desc: 'Dependencies passed review: branch, worktree and Herdr workspace, stacked on their reviewed heads. Otherwise recorded waiting.', edges: ['startWaiting', 'startImpl', 'waitingImpl'], notes: ['conflict'] },
@@ -258,7 +258,7 @@
         { id: 'post', name: 'Post the Blocked Run', desc: 'Send it to the Inbox under its idempotency key. Unreachable: nothing changes, retried next Poll.', edges: ['blockingBlocked'] },
       ] },
     ] },
-    { id: 'report', name: 'Report Task states', desc: 'Each Task\'s Herdr status label, once per change of state.', nodes: Object.keys(nodes) },
+    { id: 'report', name: 'Report Task states', desc: 'Each Task\'s Herdr state tokens and status pane, once per change of state.', nodes: Object.keys(nodes) },
     { id: 'parent', name: 'Parent PR', desc: 'Per spec: a draft once every remaining Task passed review; ready for review once the Parent Branch holds every reviewed head.' },
     { id: 'unlock', name: 'Release the lock', desc: 'Always, even when a step threw.' },
   ];

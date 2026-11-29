@@ -215,3 +215,57 @@ describe('a conflict between the dependencies, once decided', () => {
     assert.equal(execFileSync('git', ['-C', w.dirs.repo, 'merge-base', '--is-ancestor', B, C]).length, 0);
   });
 });
+
+describe('step files and kept tabs', () => {
+  const worktree = () => `${w.dirs.repo}/.worktrees/auth-refresh/api`;
+  const state = () => workspaceOf('api').tokens.state;
+
+  it('never puts a step file in the Task branch, even after the Implementer stages everything', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('pass'));
+    await w.poll();
+    await w.poll();
+
+    const files = w.git('ls-tree', '-r', '--name-only', API).split('\n');
+    assert.ok(files.includes('src/refresh.js'));
+    for (const name of ['prompt.md', 'result.json', 'verdict']) assert.ok(!files.some((f) => f.split('/').pop() === name), `${name} is in the Task branch`);
+  });
+
+  it('hands a 200 000-character prompt to the agent through prompt.md while the CAO request stays short', async () => {
+    w.shape({ text: `${specText({ tasks: [{ id: 'api', title: 'Token refresh endpoint', acceptance: ['AC-1', 'AC-2', 'AC-3'] }] })}\n${'x'.repeat(200_000)}\n` });
+    w.cao.queue(implementer());
+    await w.poll();
+
+    const request = w.cao.requests[0];
+    assert.ok(request.fullPrompt.length > 200_000);
+    assert.ok(request.prompt.length < 2_000);
+  });
+
+  it('a commit made by hand in a kept tab\'s worktree changes no phase and starts no review', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('pass'));
+    await w.poll();
+    await w.poll();
+    assert.equal(state(), 'READY_TO_MERGE');
+    const requests = w.cao.requests.length;
+
+    commitIn(worktree(), 'src/by-hand.js', 'hand\n', 'Typed in the tab');
+    await w.poll();
+
+    assert.equal(state(), 'READY_TO_MERGE');
+    assert.equal(w.cao.requests.length, requests);
+  });
+
+  it('a commit made by hand while the Implementer still runs changes no phase and starts no review', async () => {
+    w.shape();
+    w.cao.queue({ state: 'running' });
+    await w.poll();
+    assert.equal(state(), 'EXECUTING');
+
+    commitIn(worktree(), 'src/by-hand.js', 'hand\n', 'Typed in the tab');
+    await w.poll();
+
+    assert.equal(state(), 'EXECUTING');
+    assert.deepEqual(agents(), ['implementer']);
+  });
+});
