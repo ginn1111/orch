@@ -1,0 +1,244 @@
+// Pure parts of the integration check (`bin/integration-check.js`): argument parsing, prerequisite checks, the default-branch rules
+// verdict, response-shape comparison against the unit-test mocks, Inbox question states, and the pass/fail report.
+// Nothing here touches a real tool; the script passes in what it read. Never part of CI: the script itself needs logged-in
+// harnesses, the Inbox turned on, a bot token and model credits.
+import { InboxRefused, InboxUnreachable, questionState } from './inbox.js';
+
+export const USAGE = `Ginflow integration check: runs the plugin against the real CAO, Plannotator Inbox, Herdr and a sandbox GitHub repository.
+Run it by hand on your own machine. It needs logged-in harnesses, the Inbox turned on, a bot token and model credits; it is never part of CI.
+
+Usage: node gorch/bin/integration-check.js [options]
+
+Options:
+  --prereqs-only        check the prerequisites, print the result and stop (starts nothing, creates nothing)
+  --keep                keep the throwaway branches, worktrees, workspace, Inbox thread and PR for inspection
+  --no-prompt           do not ask you to pick and send an Inbox answer; those two checks are skipped
+  --out <dir>           where to save the real tools' responses (default: a temp directory, printed at the end)
+  --timeout <minutes>   how long to wait for the Task to be reviewed and published (default 60)
+  --help                this text
+
+Environment (the plugin's own, plus the sandbox):
+  GINFLOW_SANDBOX_REPO  owner/name of the sandbox GitHub repository (required; it must not be a repository you care about)
+  GINFLOW_GITHUB_TOKEN  the bot's token (it is passed only to gh and git push); or, for a GitHub App bot, GINFLOW_GITHUB_APP_ID and GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH, the App installed on the sandbox repository
+  GINFLOW_BOT_LOGIN     the bot's login, when you want it checked (optional)
+  GINFLOW_CAO_URL       cao-server (default http://localhost:9889)
+  GINFLOW_INBOX_COMMAND the Inbox command (default: the local \`plannotator\`; the check never touches a VPS)
+Your own \`gh\` login (not the bot's) reads the default branch's rules. The script never attempts a merge.
+`;
+
+export function parseArgs(argv) {
+  const args = { help: false, prereqsOnly: false, keep: false, prompt: true, out: null, timeoutMinutes: 60 };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--help' || a === '-h') args.help = true;
+    else if (a === '--prereqs-only') args.prereqsOnly = true;
+    else if (a === '--keep') args.keep = true;
+    else if (a === '--no-prompt') args.prompt = false;
+    else if (a === '--out') args.out = argv[++i] ?? fail('--out needs a directory');
+    else if (a === '--timeout') {
+      args.timeoutMinutes = Number(argv[++i]);
+      if (!(args.timeoutMinutes > 0)) fail('--timeout needs a positive number of minutes');
+    } else fail(`unknown option ${a}`);
+  }
+  return args;
+}
+
+const fail = (message) => {
+  throw new Error(`${message}\n\n${USAGE}`);
+};
+
+// ---- prerequisites -------------------------------------------------------------------------------------------------
+
+const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const WRITE_ROLES = new Set(['WRITE', 'MAINTAIN', 'ADMIN']);
+
+/**
+ * Check every prerequisite and collect what is missing, so the operator fixes them in one go.
+ * `io`: `fetch(url)` (rejects when unreachable), `run(cmd, args, { token })` (stdout; throws on failure; `token: true` runs with the bot's
+ * token, `false` with the operator's own `gh` login), `inboxCall(action, payload)` (the plugin's Inbox bridge).
+ * @returns {Promise<{ missing: { name: string, message: string }[], facts: object }>}
+ */
+export async function checkPrerequisites(cfg, io) {
+  const missing = [];
+  const facts = {};
+  const need = (name, message) => missing.push({ name, message });
+
+  try {
+    await io.fetch(`${cfg.caoUrl}/health`); // any HTTP answer means the server is up
+  } catch (error) {
+    need('cao-server', `cao-server is not reachable at ${cfg.caoUrl} (${error.message}). Start it, or set GINFLOW_CAO_URL.`);
+  }
+
+  try {
+    const out = io.run('herdr', ['status', 'server']);
+    if (!/status:\s*running/i.test(out)) need('herdr', `the Herdr server is not running (\`herdr status server\` said: ${collapseWhitespace(out)}). Start Herdr.`);
+  } catch (error) {
+    need('herdr', `cannot ask Herdr for its server status (${error.message}). Install Herdr and start it.`);
+  }
+
+  try {
+    io.inboxCall('read_thread', {});
+  } catch (error) {
+    if (error instanceof InboxRefused) need('Inbox', `the local Plannotator Inbox is off or refused the call (${error.message}). Turn it on with \`plannotator inbox\`.`);
+    else if (error instanceof InboxUnreachable) need('Inbox', `the Inbox command is not usable (${error.message}). The check uses the local \`plannotator\`; unset GINFLOW_INBOX_COMMAND unless it is a local command.`);
+    else throw error;
+  }
+
+  const login = (token) => collapseWhitespace(io.run('gh', ['api', 'user', '--jq', '.login'], { token }));
+  if (!cfg.botToken) need('bot token', 'no bot token: set GINFLOW_GITHUB_TOKEN to the bot account\'s token, or a GitHub App (GINFLOW_GITHUB_APP_ID and GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH) installed on the sandbox repository.');
+  else {
+    try {
+      facts.botLogin = cfg.appLogin ?? login(true);
+      if (cfg.botLogin && cfg.botLogin !== facts.botLogin) need('bot login', `the token belongs to ${facts.botLogin}, not ${cfg.botLogin}.`);
+    } catch (error) {
+      need('bot token', `gh cannot use the bot token (${error.message}).`);
+    }
+  }
+  try {
+    facts.operatorLogin = login(false);
+    if (facts.botLogin && facts.botLogin === facts.operatorLogin) {
+      need('gh login', `your own gh login and the bot token are the same account (${facts.botLogin}). The rules check needs your own login and the pull requests the bot's.`);
+    }
+  } catch (error) {
+    need('gh login', `your own gh login is not usable (${collapseWhitespace(error.message)}). Run \`gh auth login\`; the rules check reads rulesets with it.`);
+  }
+
+  if (!REPO_NAME.test(cfg.sandboxRepo ?? '')) need('sandbox repository', 'no sandbox repository: set GINFLOW_SANDBOX_REPO to owner/name.');
+  else if (cfg.botToken && facts.botLogin) {
+    try {
+      const repo = JSON.parse(io.run('gh', ['repo', 'view', cfg.sandboxRepo, '--json', 'nameWithOwner,defaultBranchRef,viewerPermission'], { token: true }));
+      facts.defaultBranch = repo.defaultBranchRef?.name;
+      if (!facts.defaultBranch) need('sandbox repository', `${cfg.sandboxRepo} has no default branch yet; push one commit to it first.`);
+      if (!WRITE_ROLES.has(repo.viewerPermission)) need('sandbox repository', `the bot has ${repo.viewerPermission ?? 'no'} permission on ${cfg.sandboxRepo}; it needs write.`);
+    } catch (error) {
+      need('sandbox repository', `the bot cannot read ${cfg.sandboxRepo} (${collapseWhitespace(error.message)}).`);
+    }
+  }
+  return { missing, facts };
+}
+
+const collapseWhitespace = (text) => String(text).replace(/\s+/g, ' ').trim();
+
+// ---- default-branch rules ------------------------------------------------------------------------------------------
+
+/**
+ * Judge the default branch's active rules. `rules` is the reply of `GET /repos/{r}/rules/branches/{branch}` (it lists only active rules);
+ * `rulesets` maps a ruleset id to `GET /repos/{r}/rulesets/{id}` (that reply carries `bypass_actors`; the branch rules do not).
+ * Required: a pull request, one approval, approval of the last push, and no bypass actors on the ruleset that requires the pull request.
+ * @returns {{ problems: string[], facts: object }}
+ */
+export function evaluateRules(rules, rulesets) {
+  const problems = [];
+  const prRules = (Array.isArray(rules) ? rules : []).filter((r) => r.type === 'pull_request');
+  if (prRules.length === 0) return { problems: ['no active rule requires a pull request'], facts: { approvals: 0, lastPushApproval: false, bypassActors: [] } };
+  const approvals = Math.max(...prRules.map((r) => Number(r.parameters?.required_approving_review_count ?? 0)));
+  const lastPushApproval = prRules.some((r) => r.parameters?.require_last_push_approval === true);
+  if (approvals < 1) problems.push(`the pull request rule requires ${approvals} approvals, not at least 1`);
+  if (!lastPushApproval) problems.push('the pull request rule does not require approval of the most recent reviewable push');
+  const bypassActors = [];
+  for (const id of new Set(prRules.map((r) => r.ruleset_id))) {
+    const detail = rulesets?.[id];
+    if (!detail || !Array.isArray(detail.bypass_actors)) {
+      problems.push(`cannot read the bypass actors of ruleset ${id} (reading them needs your gh login to have admin on the repository)`);
+      continue;
+    }
+    for (const actor of detail.bypass_actors) bypassActors.push(`${detail.name ?? id}: ${actor.actor_type ?? 'actor'} ${actor.actor_id ?? ''} (${actor.bypass_mode ?? 'always'})`.replace(/\s+/g, ' '));
+  }
+  if (bypassActors.length > 0) problems.push(`bypass actors exist: ${bypassActors.join('; ')}`);
+  return { problems, facts: { approvals, lastPushApproval, bypassActors } };
+}
+
+// ---- real responses against the unit-test mocks ---------------------------------------------------------------------
+
+/** Sample replies as the unit-test mocks (`testkit/`) return them. A test keeps the two CAO samples equal to the fake CAO; the others are compared only against the real tools by the check. */
+export const MOCK_SAMPLES = {
+  'CAO run-step': { terminal_id: 't1', last_message: 'done', status: 'completed', torn_down: true },
+  'CAO handoff-results': { job_id: 'a'.repeat(32), state: 'completed', last_message: 'done' },
+  'Inbox send_message': { message_id: 'msg_1', thread_id: 'thr_1', new_thread: true, cursor: 'cur_msg_1', url: 'http://127.0.0.1:1/inbox/thr_1' },
+  'Herdr workspace': { type: 'workspace_info', workspace: { workspace_id: 'w1', label: 'x' } },
+  'gh pr list': [{ number: 1, url: 'https://github.com/example/orch/pull/1', baseRefName: 'main', headRefName: 'feat/x/y', isDraft: false, labels: [{ name: 'ready_to_merge' }] }],
+};
+
+const typeOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+
+/** Every path of a JSON value with the set of types seen there: `$`, `$.a.b`, `$.list[]`. Empty arrays have no `[]` children. */
+export function shapePaths(value, path = '$', out = new Map()) {
+  (out.get(path) ?? out.set(path, new Set()).get(path)).add(typeOf(value));
+  if (Array.isArray(value)) for (const item of value) shapePaths(item, `${path}[]`, out);
+  else if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) shapePaths(v, `${path}.${k}`, out);
+  return out;
+}
+
+/**
+ * Differences between what a mock returns and what the real tool returned:
+ * `missing` (the mock has it, the real reply does not), `type` (they disagree on the type), `extra` (the real reply has a field the mock lacks).
+ * Fields below an empty real array are not compared.
+ */
+export function diffShapes(mockSample, real) {
+  const expected = shapePaths(mockSample);
+  const actual = shapePaths(real);
+  const diffs = [];
+  const underEmptyArray = (path) => {
+    for (let at = path.lastIndexOf('['); at !== -1; at = path.lastIndexOf('[', at - 1)) {
+      const array = path.slice(0, at);
+      if (actual.has(array) && !actual.has(`${array}[]`)) return true;
+    }
+    return false;
+  };
+  for (const [path, types] of expected) {
+    const got = actual.get(path);
+    if (!got) {
+      if (!underEmptyArray(path)) diffs.push({ kind: 'missing', path });
+    } else if (![...got].every((t) => types.has(t) || t === 'null')) diffs.push({ kind: 'type', path, mock: [...types].join('|'), real: [...got].join('|') });
+  }
+  const parentOf = (path) => path.replace(/(\.[^.[\]]+|\[\])$/, '');
+  for (const path of actual.keys()) if (!expected.has(path) && expected.has(parentOf(path))) diffs.push({ kind: 'extra', path });
+  return diffs;
+}
+
+export const describeDiff = (d) =>
+  d.kind === 'missing' ? `the mock returns ${d.path}, the real reply has none` : d.kind === 'type' ? `${d.path} is ${d.real} in the real reply, ${d.mock} in the mock` : `the real reply has ${d.path}, the mock has none`;
+
+// ---- Inbox question states -----------------------------------------------------------------------------------------
+
+/**
+ * Every question found in a `read_thread` reply (any object with a `state` text and a `key` or `q`), with its state normalised to
+ * `open`, `picked_unsent` ("picked, not sent"), `sent`, `closed` or `other`. Only `sent` is an answer the plugin may act on.
+ */
+export function questionStates(reply) {
+  const found = [];
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== 'object') return;
+    if (typeof node.state === 'string' && (node.key !== undefined || node.q !== undefined)) {
+      const state = questionState(node.state);
+      found.push({ key: node.key ?? null, state, raw: node.state });
+    }
+    Object.values(node).forEach(walk);
+  };
+  walk(reply);
+  return found;
+}
+
+/** The messages of a `read_thread` reply (`thread.messages`), or null when the reply has none in that shape. */
+export const threadMessages = (reply) => (Array.isArray(reply?.thread?.messages) ? reply.thread.messages : null);
+
+// ---- report --------------------------------------------------------------------------------------------------------
+
+/** One line per check: `PASS`, `FAIL` or `SKIP`; `DIFF` lines flag real replies that differ from the mocks. */
+export function createReporter(write = (line) => console.log(line)) {
+  const counts = { pass: 0, fail: 0, skip: 0, diff: 0 };
+  const line = (tag, name, detail) => write(`${tag}  ${name}${detail ? ` - ${detail}` : ''}`);
+  return {
+    counts,
+    pass: (name, detail) => (counts.pass++, line('PASS', name, detail)),
+    fail: (name, detail) => (counts.fail++, line('FAIL', name, detail)),
+    skip: (name, detail) => (counts.skip++, line('SKIP', name, detail)),
+    diff: (name, detail) => (counts.diff++, line('DIFF', name, detail)),
+    info: (text) => write(`      ${text}`),
+    summary() {
+      write(`\n${counts.pass} passed, ${counts.fail} failed, ${counts.skip} skipped; ${counts.diff} real replies differ from the mocks${counts.diff ? ' (update the mocks)' : ''}.`);
+      return counts.fail === 0 ? 0 : 1;
+    },
+  };
+}

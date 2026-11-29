@@ -38,7 +38,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 6. As a spec author, I want to declare a Task Graph in the spec frontmatter, with each Task's stable ID, title, dependencies, and the acceptance criteria it owns, so that the work splits into separately reviewable pieces.
 7. As a spec author, I want each acceptance criterion to belong to exactly one Task, so that nothing is built twice or forgotten.
 8. As a spec author, I want a Task Graph with an unknown dependency, a cycle, or a criterion owned by no Task or by several to start nothing, so that a malformed spec never produces partial work.
-9. As a spec author, I want Herdr to show why a Task Graph was rejected, as a notification and a status label, so that I can fix the spec.
+9. As a spec author, I want Herdr to show why a Task Graph was rejected, as a notification and a status label on a workspace of its own (`{spec} [REJECTED]`), so that I can fix the spec. A spec with no usable `slug` is rejected the same way. A shaped commit hands off once, so the author fixes a rejected spec by committing `status: draft` and then `status: shaped` again; the rejection message says so.
 10. As a spec author, I want one Allowed File Scope for the whole spec, with no per-Task scope, so that shaping stays light.
 11. As a spec author, I want the plugin to read every document from the Parent Branch at the shaped commit, so that execution uses exactly what I approved.
 
@@ -65,8 +65,8 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 27. As a Decision Maker, I want `defects` to send the Task back to the Implementer, up to the configured review-loop cap, so that ordinary mistakes get fixed without me.
 28. As a Decision Maker, I want reaching a Decision Boundary to produce `escalate`, so that agents ask instead of guessing.
 29. As a Decision Maker, I want running out of review loops to produce `loops_exhausted`, so that endless fix loops stop and come to me.
-30. As a Decision Maker, I want the Reviewer to list commits made to the Parent Branch since the shaped commit, other than task PR merges, as Parent Branch drift, so that I can see work nobody reviewed.
-31. As a Decision Maker, I want drift to be reported without blocking anything, and copied into the task PR body, so that I decide what matters.
+30. As a Decision Maker, I want the orchestrator to list commits made to the Parent Branch since the shaped commit, other than task PR merges, as Drift, and show it to the Reviewer for context, so that I can see work nobody reviewed.
+31. As a Decision Maker, I want Drift to be reported without blocking anything, written into the task PR body from Git rather than from the Reviewer's reply, and resolved only by my explicit action, so that I decide what matters.
 
 ### Publishing
 
@@ -99,7 +99,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 46. As a Decision Maker, I want decisions that add work or widen the Allowed File Scope recorded as deferred in the current spec and written up as a draft Follow-up Spec, while the current Task restarts without that work, so that new scope never slips into the current PRs and the current Task is never left stuck.
 47. As a Decision Maker, I want a Follow-up Spec to run only after I copy it onto its own shaping branch and mark it `shaped` there, with its own Task Graph, branches, and PRs, so that I control when new work starts and a task branch never becomes a Parent Branch.
 48. As a Decision Maker, I want *fix it manually* to let me attach to the Task's worktree through Herdr, commit, and have the Review Gate run again, so that I can unblock small problems myself.
-49. As a Decision Maker, I want *abandon* to resolve the thread, remove the worktree, and delete the unpublished branch, while dependent Tasks never start, so that dropped work leaves nothing behind.
+49. As a Decision Maker, I want *abandon* to resolve the thread, remove the worktree, and delete the unpublished branch, while each Task that directly depends on it becomes a Blocked Run for me to resolve (transitive dependents keep waiting), so that dropped work leaves nothing behind and no Task is stuck silently.
 50. As a Decision Maker, I want a spec update to restart that Task from implementation, so that the new decision is built and reviewed.
 51. As an operator, I want Blocked Run commits treated as disposable and recoverable by rerunning from the Shaped Spec, so that my machine needs no extra backup remote.
 
@@ -175,7 +175,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 
 ### Plugin modules
 
-- **Handoff detector.** Finds commits that set a spec to `shaped` and treats the branch carrying each one as its Parent Branch. Each shaped commit hands off once: task branches and any branch that only contains an already handed-off shaped commit are ignored.
+- **Handoff detector.** Finds commits that set a spec to `shaped` and treats the branch carrying each one as its Parent Branch. Each shaped commit hands off once: task branches and any branch that only contains an already handed-off shaped commit are ignored. A spec whose shaped commit is carried only by the default branch is rejected, like a malformed Task Graph: shaping never happens on `main`.
 - **Task Graph reader.** A deep, side-effect-free module. Input: the spec's frontmatter at the shaped commit. Output: the validated Tasks, or a rejection reason. It rejects:
   - unknown dependencies;
   - cycles;
@@ -216,38 +216,43 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   - the diff `{base}...HEAD`;
   - the Task's acceptance criteria;
   - the review prompt;
-  - the Parent Branch drift: commits on the Parent Branch since the shaped commit that are not task PR merges;
+  - the Drift: commits on the Parent Branch since the shaped commit that are not task PR merges, as context only;
   - the current review loop number.
 - **Review Verdict**: a delimited, machine-readable block in the Reviewer's final reply, which CAO returns as `last_message`. It contains:
   - `verdict`: `pass`, `defects`, `escalate`, or `loops_exhausted`;
   - the commit and the spec revision it judged;
   - the defects found;
-  - the Decision Boundaries hit;
-  - the Parent Branch drift.
+  - the Decision Boundaries hit.
 
   A reply with no parseable block counts as `defects`. The exact block format is chosen during implementation and recorded under **Needs verification** in its PR.
 - **Inbox message for a Blocked Run**:
   - one question per open Decision Boundary; or, for `loops_exhausted` or a merge conflict, the defects or conflicting branches, with the choices *narrow the spec*, *fix it manually*, and *abandon*;
-  - the patch `{base}...HEAD` as a fenced `diff` block in the message body, omitted when the dependency merge never produced a base;
-  - an idempotency key built from the spec revision, the task ID, and the commit.
-- **Deciding when to act**: the plugin reads the thread from its last cursor. It acts when no question in the latest Blocked Run message is still open, and at most once per answered message.
+  - the patch `{base}...HEAD` as a fenced `diff` block in the message body, included whenever the Task has a base (so also for an abandoned dependency of a started Task and for a conflict on refresh), omitted only when the dependency merge never produced a base, and for `scribe_failed`. A patch longer than 200,000 characters is cut there as a safety cap; the message then ends the patch with a line saying it was truncated and which `git diff {base}...HEAD` to run in the worktree for the rest;
+  - an idempotency key built from the spec revision, the task ID, and the commit with the Blocked Run's attempt number (`{commit}#{attempt}`), so a retried send reuses it while every new Blocked Run at the same commit is a new message.
+- **Deciding when to act**: the plugin reads the thread from its last cursor (`after`, starting from the cursor `send_message` returned), always asking for the Blocked Run message itself (`message_id`), so an answer to it given later is still read. It acts when no question in the latest Blocked Run message is still open, and at most once per answered message.
 - **Applying a decision**:
   - *clarify or narrow*: the Scribe updates the spec on the Task branch, and the Task restarts at implementation;
+  - the Scribe's commit may change only files under `docs/shaped/`, must leave the current spec a valid Task Graph that still holds this Task, and any other spec it writes must stay `status: draft`. A commit that breaks this is reset and the Scribe runs again; after three, the Task becomes a Blocked Run of kind `scribe_failed`, with no patch;
   - *add scope*: the Scribe records the deferred work in the current spec on the Task branch and writes a draft Follow-up Spec; the Task restarts at implementation without that work. The Follow-up Spec runs only after a human copies it onto its own shaping branch and marks it `shaped` there;
   - *fix manually*: the human commits in the worktree, and the Review Gate runs again;
-  - *abandon*: the plugin resolves the thread, removes the worktree, and deletes the unpublished branch.
+  - *abandon*: the plugin resolves the thread, removes the worktree, and deletes the unpublished branch. Tasks that depend on the Abandoned Task are not abandoned with it: each direct dependent (waiting, or started) becomes a Blocked Run of kind `dependency_abandoned`, posted once to its own Inbox thread. Transitive dependents keep waiting until their own dependency is resolved. The Decision Maker picks one of:
+    - *abandon*: the dependent is abandoned too, and its own dependents go through the same flow;
+    - *drop dependency*: the abandoned Task is removed from the dependent's dependencies, and the dependent is stacked on its remaining dependencies, or on the Parent Branch when it has none (a Task already started merges its remaining dependencies' reviewed heads and is reviewed again);
+    - *follow-up*: the Scribe drafts a Follow-up Spec for the dependent's work, and the dependent is abandoned (its branch is kept, as it holds the draft).
+    An abandoned or followed-up Task no longer counts toward Parent PR readiness.
 - **Task PR**:
   - base: the Parent Branch (no dependencies), the dependency's branch (one dependency), or the Parent Branch with `Merge after: <PR URLs>` in the body (several dependencies);
   - `ready_to_merge` applies only to a reviewed head under the current Shaped Spec.
 - **Parent PR**:
-  - opened once per spec, as a draft, from the Parent Branch into `main`, after every Task that was not abandoned has an open `ready_to_merge` PR;
+  - opened once per spec, as a draft, from the Parent Branch into `main`, after every Task that was not abandoned has an open `ready_to_merge` PR, or one a human already merged;
   - its body lists every task PR;
-  - the plugin marks it ready for review once the Parent Branch contains every remaining Task's latest reviewed head. Checking containment, not PR merge states, also covers a stacked task PR merged into its dependency's branch.
+  - the plugin marks it ready for review once the Parent Branch contains every remaining Task's latest reviewed head. Checking containment, not PR merge states, also covers a stacked task PR merged into its dependency's branch. A task PR squash- or rebase-merged at its reviewed head counts once the commit GitHub's merge made (`mergeCommit`) is in the Parent Branch;
+  - its state is shown in a Herdr workspace of its own per spec (`{slug} [PARENT_PR_DRAFT]`, then `[PARENT_PR_READY]`).
 
 ### Deployment and permissions
 
 - The VPS runs only the Plannotator Inbox. Herdr, CAO, the worktrees, the workers, and the plugin run on the operator's machine. The operator sets up SSH access to the VPS and the plugin's Inbox command; the plugin holds no SSH configuration. The plugin polls only while that machine is on; because state is derived on every poll, it resumes where it stopped. The Inbox window listens only on loopback and is reached over an SSH tunnel or a tailnet. The Inbox is turned on once by a human, on the VPS.
-- The GitHub credential is a fine-grained token owned by a separate bot account with the Write role. It can write Contents, Pull requests, and Issues on the target repository only, and has no Administration access. Only the plugin's GitHub calls see it; it is never stored in the repository or passed to CAO or worker environments.
+- The GitHub credential is either a fine-grained token owned by a separate bot account with the Write role, or a GitHub App installed on the target repository, whose private key the plugin exchanges for a short-lived installation token each Poll ([ADR 0001](../adr/0001-github-app-installation-tokens-for-the-bot-identity.md)). Either can write Contents, Pull requests, and Issues on the target repository only, and has no Administration access. Only the plugin's GitHub calls see it; it is never stored in the repository or passed to CAO or worker environments.
 - A human admin creates, once, with their own `gh` login, a ruleset on the default branch:
   - deletion and non-fast-forward pushes blocked;
   - pull requests required, with one approval, stale approvals dismissed on push, and approval of the last push required;
@@ -291,10 +296,10 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   - the patch reaches the Inbox in the message body, never as an attachment;
   - a picked-but-unsent Inbox answer triggers nothing;
   - an answered Inbox thread applies exactly one decision of each kind: narrow, Follow-up Spec, fix manually, abandon;
-  - dependent Tasks wait behind a Blocked Run, and an abandoned Task's dependents never start;
+  - dependent Tasks wait behind a Blocked Run, and each direct dependent of an abandoned Task becomes a `dependency_abandoned` Blocked Run, once, and its transitive dependents keep waiting;
   - blocking a published Task removes `ready_to_merge`, holds its dependents, then merges the new reviewed head into them without a force-push and re-reviews them;
   - a dependency PR merge retargets the PRs stacked on it;
-  - Parent Branch drift appears in the task PR body and blocks nothing;
+  - Drift appears in the task PR body even when the Reviewer omits it, and blocks nothing;
   - the Parent PR opens as a draft once, then becomes ready only once the Parent Branch contains every remaining Task's reviewed head, including a stacked Task whose PR was merged into its dependency's branch;
   - no `gh` merge or approve call ever appears.
 - **Prior art:** none. The repository has no code or tests yet.

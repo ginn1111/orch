@@ -1,0 +1,264 @@
+// Ticket #2 tracer bullet. Every test is one or more polls of the watcher as a real process against the mocked seam,
+// asserting only what is visible from outside.
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { createWorld, implementer, reviewer, specText, TOKEN } from '../testkit/world.js';
+
+let w;
+beforeEach(async () => {
+  w = await createWorld();
+});
+afterEach(async () => {
+  await w.close();
+});
+
+const shapedAndPassing = () => {
+  const shaped = w.shape();
+  w.cao.queue(implementer(), reviewer('pass'));
+  return shaped;
+};
+
+describe('handoff', () => {
+  it('starts the Task on feat/{slug}/{task_id} at the shaped commit, opened as a Herdr workspace', async () => {
+    const shaped = w.shape();
+    w.git('checkout', '-q', 'shape/auth-refresh');
+    w.commit('shape/auth-refresh', 'notes.md', 'parent drifted\n'); // the Parent Branch moves on after the handoff
+    w.cao.queue({ state: 'running' });
+
+    const { code } = await w.poll();
+
+    assert.equal(code, 0);
+    assert.ok(w.branches().includes('feat/auth-refresh/api'));
+    assert.equal(w.git('rev-parse', 'feat/auth-refresh/api'), shaped);
+    assert.deepEqual(w.worktrees(), [`${w.dirs.repo}/.worktrees/auth-refresh/api`]);
+    const [workspace] = w.workspaces();
+    assert.equal(workspace.path, `${w.dirs.repo}/.worktrees/auth-refresh/api`);
+    assert.equal(workspace.tokens.state, 'EXECUTING');
+    assert.match(workspace.label, /auth-refresh\/api \[EXECUTING\]/);
+  });
+
+  it('ignores a spec in draft', async () => {
+    w.shape({ text: specText({ status: 'draft' }) });
+    await w.poll();
+    assert.deepEqual(w.branches().filter((b) => b.startsWith('feat/')), []);
+    assert.equal(w.cao.requests.length, 0);
+    assert.deepEqual(w.workspaces(), []);
+  });
+
+  it('hands off exactly once: branches that contain the shaped commit never start a second run', async () => {
+    shapedAndPassing();
+    await w.poll(); // implement, review, publish
+    assert.equal(w.cao.requests.length, 2);
+    assert.equal(w.prs().length, 1);
+
+    w.git('branch', 'containing-the-shaped-commit', 'shape/auth-refresh'); // another branch that merely contains it
+    w.git('checkout', '-q', 'main');
+    w.git('merge', '-q', '--no-ff', '-m', 'merge shaping branch', 'shape/auth-refresh'); // merged elsewhere
+    await w.poll();
+    await w.poll();
+
+    assert.equal(w.cao.requests.length, 2);
+    assert.equal(w.prs().length, 1);
+    assert.equal(w.branches().filter((b) => b.startsWith('feat/')).length, 1);
+    assert.equal(w.workspaces().length, 1);
+  });
+
+  it('never starts a second run even when the plugin state file is lost', async () => {
+    shapedAndPassing();
+    await w.poll();
+    const { rmSync } = await import('node:fs');
+    rmSync(w.dirs.state, { recursive: true, force: true });
+    await w.poll();
+    assert.equal(w.cao.requests.length, 2);
+    assert.equal(w.prs().length, 1);
+  });
+});
+
+describe('CAO steps', () => {
+  it('runs the Implementer then a fresh Reviewer, each as one run-step with the role profile, the worktree and a job id', async () => {
+    shapedAndPassing();
+    await w.poll();
+
+    const [impl, review] = w.cao.requests;
+    assert.equal(w.cao.requests.length, 2);
+    assert.equal(impl.agent, 'ginflow-implementer');
+    assert.equal(review.agent, 'ginflow-reviewer');
+    for (const r of [impl, review]) {
+      assert.equal(r.working_directory, `${w.dirs.repo}/.worktrees/auth-refresh/api`);
+      assert.match(r.job_id, /^[0-9a-f]{32}$/);
+      assert.ok(r.provider);
+    }
+    assert.notEqual(impl.job_id, review.job_id);
+  });
+
+  it('gives the Implementer the spec plus the Task ID, title and acceptance criteria', async () => {
+    shapedAndPassing();
+    await w.poll();
+    const { prompt } = w.cao.requests[0];
+    assert.match(prompt, /Build only the acceptance criteria/); // implement prompt
+    assert.match(prompt, /ID: api/);
+    assert.match(prompt, /Title: Token refresh endpoint/);
+    assert.match(prompt, /AC-1\*\*: A refresh request with a valid token returns a new token/);
+    assert.match(prompt, /AC-2\*\*: An expired token is rejected with 401/);
+    assert.match(prompt, /AC-3\*\*: The client refreshes silently/);
+    assert.match(prompt, /# Spec: token refresh/); // the spec itself
+  });
+
+  it('gives the Reviewer {base}...HEAD, the criteria and the review prompt', async () => {
+    const shaped = shapedAndPassing();
+    await w.poll();
+    const { prompt } = w.cao.requests[1];
+    assert.match(prompt, /You are a fresh Reviewer/);
+    assert.ok(prompt.includes(`# Diff ${shaped}...HEAD`));
+    assert.match(prompt, /export const refresh/); // the diff itself
+    assert.match(prompt, /AC-1\*\*: A refresh request/);
+    assert.match(prompt, /AC-3\*\*/);
+    assert.match(prompt, /GINFLOW_VERDICT/); // the block format
+  });
+
+  it('never starts a step that is still running, and reads its result by job id on later polls', async () => {
+    w.shape();
+    w.cao.queue({ state: 'running' });
+    await w.poll();
+    await w.poll();
+    await w.poll();
+
+    assert.equal(w.cao.requests.length, 1);
+    const jobId = w.cao.requests[0].job_id;
+    assert.deepEqual(w.cao.gets, [jobId, jobId]);
+
+    w.cao.finish(jobId, { state: 'completed', last_message: 'Implemented.' });
+    w.cao.queue(reviewer('pass'));
+    await w.poll();
+    assert.equal(w.cao.requests.length, 2);
+    assert.equal(w.cao.requests[1].agent, 'ginflow-reviewer');
+  });
+
+  it('retries a failed step on a later poll with a new job id', async () => {
+    w.shape();
+    w.cao.queue({ state: 'error', error_message: 'worker crashed' }, implementer(), reviewer('pass'));
+    await w.poll();
+    assert.equal(w.cao.requests.length, 1);
+    assert.equal(w.prs().length, 0);
+
+    await w.poll();
+    const implementerRuns = w.cao.requests.filter((r) => r.agent === 'ginflow-implementer');
+    assert.equal(implementerRuns.length, 2);
+    assert.notEqual(implementerRuns[0].job_id, implementerRuns[1].job_id);
+    assert.equal(w.prs().length, 1);
+  });
+
+  it('never uses CAO worktrees or environment variables', async () => {
+    shapedAndPassing();
+    await w.poll();
+    for (const r of w.cao.requests) {
+      assert.equal(r.use_worktree, undefined);
+      assert.equal(r.env_vars, undefined);
+      assert.doesNotMatch(JSON.stringify(r), new RegExp(TOKEN));
+    }
+  });
+});
+
+describe('publishing', () => {
+  it('on a pass Review Verdict pushes the Task branch and opens a task PR into the Parent Branch labelled ready_to_merge', async () => {
+    const shaped = shapedAndPassing();
+    await w.poll();
+
+    const origin = w.originRefs();
+    assert.equal(origin['feat/auth-refresh/api'], w.git('rev-parse', 'feat/auth-refresh/api'));
+    assert.equal(origin['shape/auth-refresh'], shaped); // the Parent Branch exists on origin so the PR has a base
+
+    const [pr] = w.prs();
+    assert.equal(w.prs().length, 1);
+    assert.equal(pr.head, 'feat/auth-refresh/api');
+    assert.equal(pr.base, 'shape/auth-refresh');
+    assert.deepEqual(pr.labels, ['ready_to_merge']);
+    assert.equal(pr.draft, false);
+    assert.match(pr.title, /Token refresh endpoint/);
+    // body from .ginflow/templates/pr_body.md
+    assert.match(pr.body, /Task `api` of spec `auth-refresh`/);
+    assert.match(pr.body, /AC-1\*\*: A refresh request/);
+    assert.match(pr.body, new RegExp(`Reviewed commit: \`${w.git('rev-parse', 'feat/auth-refresh/api')}\``));
+    assert.doesNotMatch(pr.body, /\{\{/);
+    assert.equal(w.workspaces()[0].tokens.state, 'READY_TO_MERGE');
+  });
+
+  it('does not publish for a verdict other than pass', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('defects', { defects: ['missing 401 path'] }));
+    await w.poll();
+    assert.deepEqual(w.prs(), []);
+    assert.equal(w.originRefs()['feat/auth-refresh/api'], undefined);
+  });
+
+  it('does not publish a reply with no parseable verdict', async () => {
+    w.shape();
+    w.cao.queue(implementer(), { state: 'completed', last_message: 'LGTM, ship it!' });
+    await w.poll();
+    assert.deepEqual(w.prs(), []);
+    assert.equal(w.originRefs()['feat/auth-refresh/api'], undefined);
+  });
+
+  it('does not publish a pass that judged another commit', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('pass', { commit: 'f'.repeat(40) }));
+    await w.poll();
+    assert.deepEqual(w.prs(), []);
+    assert.equal(w.originRefs()['feat/auth-refresh/api'], undefined);
+  });
+
+  it('does not publish a pass that judged another spec revision', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('pass', { spec_revision: 'a'.repeat(40) }));
+    await w.poll();
+    assert.deepEqual(w.prs(), []);
+  });
+
+  it('publishes once: later polls neither reopen nor re-run the Task', async () => {
+    shapedAndPassing();
+    await w.poll();
+    await w.poll();
+    assert.equal(w.prs().length, 1);
+    assert.equal(w.cao.requests.length, 2);
+    assert.equal(w.ghCalls().filter(([a, b, , head]) => a === 'pr' && b === 'create' && head === 'feat/auth-refresh/api').length, 1); // the task PR; the Parent PR is #8's
+  });
+});
+
+describe('credentials and merging', () => {
+  it('never makes a gh merge or approve call, and the token reaches only gh', async () => {
+    shapedAndPassing();
+    await w.poll();
+    await w.poll();
+
+    for (const argv of w.ghCalls()) {
+      assert.ok(!['merge', 'review', 'approve'].includes(argv[1]), `forbidden gh call: ${argv.join(' ')}`);
+      assert.ok(!argv.includes('--approve') && !argv.includes('--merge') && !argv.includes('--auto'));
+    }
+    for (const call of w.calls()) {
+      if (call.tool === 'gh') assert.equal(call.env.GH_TOKEN, TOKEN);
+      else assert.deepEqual(call.env, {}, `${call.tool} received a GitHub token`);
+    }
+    assert.doesNotMatch(JSON.stringify(w.cao.requests), new RegExp(TOKEN));
+  });
+});
+
+describe('Herdr fallback', () => {
+  it('falls back to a plain git worktree when Herdr cannot create worktree workspaces, and still reviews and publishes', async () => {
+    w.script('herdr-failures.json', ['worktree create', 'worktree open']);
+    shapedAndPassing();
+    await w.poll();
+
+    assert.deepEqual(w.worktrees(), [`${w.dirs.repo}/.worktrees/auth-refresh/api`]);
+    assert.deepEqual(w.workspaces(), []);
+    assert.equal(w.prs().length, 1);
+  });
+});
+
+describe('plugin packaging', () => {
+  it('keeps its non-derivable state under HERDR_PLUGIN_STATE_DIR', async () => {
+    const { existsSync } = await import('node:fs');
+    shapedAndPassing();
+    await w.poll();
+    assert.ok(existsSync(`${w.dirs.state}/ginflow-state.json`));
+  });
+});
