@@ -244,6 +244,27 @@ describe('the Decision Maker fixes the blocked published Task by hand', () => {
     assert.equal(w.prs().length, 2);
   });
 
+  it('takes a stacked PR a human merged into its branch on GitHub before review, so the fix pushes without a force', async () => {
+    await publishedStack();
+    w.mergeOnGithub(prFor(CLIENT).number); // client lands in api's branch on origin; the local api branch does not have it
+    await w.poll();
+    await block();
+    await w.poll();
+    w.answer('msg_1', [CHOICES.manual]);
+    await w.poll();
+    const wt = `${w.dirs.repo}/.worktrees/auth-refresh/api`;
+    writeFileSync(`${wt}/src/api.js`, 'v3\n');
+    execFileSync('git', ['-C', wt, 'add', '-A']);
+    execFileSync('git', ['-C', wt, '-c', 'user.name=Human', '-c', 'user.email=h@example.com', 'commit', '-q', '-m', 'Manual fix']);
+    w.cao.queue(reviewer('pass'));
+    await w.poll();
+
+    assert.equal(w.originRefs()[API], w.git('rev-parse', API)); // pushed: a fast-forward of origin's api
+    assert.equal(w.git('show', `${API}:src/client.js`), 'c1'); // the merged stacked work is kept
+    assert.equal(w.git('show', `${API}:src/api.js`), 'v3');
+    assert.deepEqual(prFor(API).labels, ['ready_to_merge']);
+  });
+
   it('abandoning a blocked published Task leaves its dependents held for good', async () => {
     await publishedStack();
     await block();

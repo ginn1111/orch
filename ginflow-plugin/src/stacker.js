@@ -206,6 +206,30 @@ export function followDependencies(ctx, task) {
   return false;
 }
 
+/**
+ * Before a published Task is reviewed again, merge what humans added to its branch on GitHub (a stacked PR merged into it) into its
+ * worktree, so the reviewed head is a fast-forward of origin's branch and its push never needs a force. A merge, never a rebase.
+ * @returns {{ conflict: { branches: string[], files: string[] } } | null} the conflict (the worktree is left clean), or null
+ */
+export function takePublishedBranch(ctx, task) {
+  if (!task.prUrl) return null;
+  const remote = `refs/remotes/origin/${task.branch}`;
+  ctx.g.fetch(`+refs/heads/${task.branch}:${remote}`);
+  const has = (ancestor, rev) => ctx.g.try('-C', task.path, 'merge-base', '--is-ancestor', ancestor, rev) !== null;
+  if (has(remote, 'HEAD')) return null;
+  const git = (...args) => ctx.g.git('-C', task.path, ...args);
+  try {
+    git('merge', '--no-ff', '-m', `Merge origin/${task.branch} into ${task.branch}`, remote);
+  } catch (error) {
+    const files = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
+    if (files.length === 0) throw error;
+    git('merge', '--abort');
+    return { conflict: { branches: [task.branch, `origin/${task.branch}`], files } };
+  }
+  ctx.log(`${taskKey(task.slug, task.taskId)}: merged origin/${task.branch} before review`);
+  return null;
+}
+
 /** The branch a merged Task's PR landed in, followed through earlier merges of Tasks that were themselves stacked. */
 function liveBranch(ctx, branch) {
   const merged = Object.values(ctx.state.tasks).find((t) => t.phase === 'merged' && t.branch === branch);

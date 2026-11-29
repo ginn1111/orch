@@ -3,6 +3,7 @@
 // This module only sequences a poll: a Task's phases are `task-lifecycle.js`, its place on its dependencies `stacker.js`.
 import { advanceStep, createCao, describeStep } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
+import { dependencyConflictBlock } from './blocked-run.js';
 import { parentBranchDrift, renderDrift } from './drift.js';
 import { applyRequests } from './change.js';
 import { advanceDecision } from './decisions.js';
@@ -15,7 +16,7 @@ import { reportParentPrState, syncParentPr } from './parent-pr.js';
 import { implementerRequest, list, reviewerRequest, scribeRequest } from './prompts.js';
 import { createPublisher, renderTemplate } from './publisher.js';
 import { createSpecs } from './spec.js';
-import { followDependencies, pullRequestTarget, startTasks } from './stacker.js';
+import { followDependencies, pullRequestTarget, startTasks, takePublishedBranch } from './stacker.js';
 import { acquireLock, loadState, saveState } from './state.js';
 import { block, implemented, isDeciding, keyOf, loopBack, postBlock, publish, reportTaskState } from './task-lifecycle.js';
 import { readTaskGraph } from './task-graph.js';
@@ -101,8 +102,15 @@ function publishReviewed(ctx, task, commit, verdict) {
   });
 }
 
-/** The Reviewer's step for the Task's head: publish it, loop back to the Implementer, or a Blocked Run. */
+/**
+ * The Reviewer's step for the Task's head: publish it, loop back to the Implementer, or a Blocked Run. A published Task first takes what
+ * humans merged into its branch on GitHub; a conflict there is a Blocked Run.
+ */
 async function review(ctx, task) {
+  if (task.step?.role !== 'reviewer') {
+    const taken = takePublishedBranch(ctx, task);
+    if (taken) return void block(ctx, task, dependencyConflictBlock(taken.conflict), ctx.g.revParse(task.branch));
+  }
   const commit = ctx.g.revParse(task.branch);
   const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
   if (r.status !== 'completed') return void ctx.log(`${keyOf(task)}: ${describeStep('reviewer', r)}`);
