@@ -195,6 +195,35 @@ describe('clarify or narrow: the Scribe records it in the spec and the Task rest
     assert.equal(w.workspaces()[0].tokens.state, 'READY_TO_MERGE');
   });
 
+  it('runs the Scribe as a tab in the Task\'s own workspace under CAO\'s name, renamed `scribe #1` once it settles', async () => {
+    const tabs = () => w.tabsOf('auth-refresh/api').filter((t) => t.label.startsWith('scribe') || t.label.startsWith('ginflow-scribe'));
+    w.cao.queue({ state: 'running' });
+    await w.poll();
+    const request = w.cao.requests.at(-1);
+    assert.equal(request.session_name, 'auth-refresh/api');
+    assert.equal(request.teardown, false);
+    assert.equal(w.workspaces().length, 1);
+    assert.match(request.prompt, /^GINFLOW_STEP_DIR: \//);
+    assert.match(tabs()[0].label, /^ginflow-scribe-[0-9a-f]{4}$/);
+
+    w.cao.finish(request.job_id, scribe()({ ...request, working_directory: worktree() }));
+    w.cao.queue(implementer('src/narrowed.js'), reviewer('pass'));
+    await w.poll();
+    assert.deepEqual(tabs().map((t) => t.label), ['scribe #1']); // kept after it settled
+    assert.equal(w.workspaces().length, 1);
+  });
+
+  it('closes the previous Scribe tab before the next Scribe step, and every tab when the Task merges', async () => {
+    w.cao.queue({ state: 'error', error_message: 'scribe crashed' });
+    await w.poll();
+    w.cao.queue(scribe(), implementer('src/narrowed.js'), reviewer('pass'));
+    await w.poll();
+    assert.deepEqual(w.stepTabs().map((t) => t.label).filter((l) => /scribe/.test(l)), ['scribe #2']);
+    w.mergeOnGithub(w.prs()[0].number);
+    await w.poll();
+    assert.deepEqual(w.stepTabs(), []);
+  });
+
   it('retries a failed Scribe step on a later poll, with the decision still pending', async () => {
     w.cao.queue({ state: 'error', error_message: 'scribe crashed' });
     await w.poll();
