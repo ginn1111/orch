@@ -1,5 +1,5 @@
 // Herdr adapter: the `herdr` CLI is the whole plugin API. Workspaces are worktree workspaces. A Task Workspace keeps its label for its whole
-// life (CAO finds it by label); what changes is reported as workspace tokens, shown on a second sidebar line (see USAGE.md).
+// life (CAO finds it by label), and so do the Parent PR and rejected-spec workspaces; what changes is reported as workspace tokens, shown on a second sidebar line (see USAGE.md).
 import { fileURLToPath } from 'node:url';
 import { run } from './git.js';
 
@@ -21,7 +21,6 @@ export function createHerdr(config, env) {
     /** Report several tokens at once: `{ state, step, loop, pr }`. */
     reportTokens: (workspaceId, tokens) =>
       void call('workspace', 'report-metadata', workspaceId, '--source', SOURCE, ...Object.entries(tokens).flatMap(([name, value]) => ['--token', `${name}=${value}`])),
-    renameWorkspace: (workspaceId, label) => void call('workspace', 'rename', workspaceId, label),
     /** Ids of every workspace in the Herdr session carrying `label` (CAO resolves a session name by exact label, so it must be exactly one). */
     findWorkspaces: (label) => (call('workspace', 'list').workspaces ?? []).filter((w) => w.label === label).map((w) => w.workspace_id),
     /** `[{ tab_id, label }]` of a workspace's tabs. */
@@ -47,6 +46,9 @@ export function createHerdr(config, env) {
 
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 
-/** The command of a Task's status pane: the renderer in a watch loop, told where the repository and state file are (the pane's shell has no plugin environment). */
-export const statusCommand = (config, key) =>
-  `GINFLOW_REPO=${quote(config.repo)} HERDR_PLUGIN_STATE_DIR=${quote(config.stateDir)} node ${quote(fileURLToPath(new URL('../bin/status.js', import.meta.url)))} ${quote(key)} --watch`;
+/**
+ * The command of a status pane: the renderer in a watch loop, told where the repository and state file are (the pane's shell has no plugin
+ * environment). `target` is what `bin/status.js` takes: a Task's `slug/task_id`, or `--parent-pr <handoff key>`, or `--rejected <handoff key>`.
+ */
+export const statusCommand = (config, ...target) =>
+  `GINFLOW_REPO=${quote(config.repo)} HERDR_PLUGIN_STATE_DIR=${quote(config.stateDir)} node ${quote(fileURLToPath(new URL('../bin/status.js', import.meta.url)))} ${target.map(quote).join(' ')} --watch`;

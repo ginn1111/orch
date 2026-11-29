@@ -2,6 +2,9 @@
 // A shaped commit hands off once (state.handoffs). Task branches and branches that merely contain it are never candidates.
 import { parseFrontmatter } from './yaml.js';
 
+/** What a rejected spec's author does: a shaped commit hands off once, so the fix is a new shaping, `draft` then `shaped` again. */
+export const REJECTION_REMEDY = 'Fix the spec, commit it with `status: draft`, then commit `status: shaped` again to hand it off anew.';
+
 const SPEC_PATH = /^docs\/shaped\/[^/]+\.md$/;
 
 const statusAt = (git, rev, path) => {

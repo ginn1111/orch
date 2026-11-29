@@ -50,6 +50,7 @@ if (area === 'worktree' && action === 'create') {
 } else if (area === 'workspace' && action === 'create') {
   const id = `w${state.next++}`;
   state.workspaces[id] = { path: flags.cwd?.[0], label: flags.label?.[0], tokens: {} };
+  state.tabs = [...(state.tabs ?? []), { tab_id: `${id}:t${state.nextTab++}`, workspace_id: id, label: '1', cwd: flags.cwd?.[0], root: true }]; // a workspace opens with its first tab
   writeJson('herdr.json', state);
   reply('workspace_info', { workspace: { workspace_id: id, label: flags.label?.[0] } });
 } else if (area === 'worktree' && action === 'open') {
@@ -79,12 +80,6 @@ if (area === 'worktree' && action === 'create') {
   }
   writeJson('herdr.json', state);
   reply('ok', {});
-} else if (area === 'workspace' && action === 'rename') {
-  const workspace = state.workspaces[positional[0]];
-  if (!workspace) fail('workspace_not_found', positional[0]);
-  workspace.label = positional[1];
-  writeJson('herdr.json', state);
-  reply('workspace_info', { workspace: { workspace_id: positional[0], label: positional[1] } });
 } else if (area === 'tab' && action === 'create') {
   const workspace = state.workspaces[flags.workspace?.[0]];
   if (!workspace) fail('workspace_not_found', flags.workspace?.[0]);
