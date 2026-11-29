@@ -89,7 +89,7 @@ describe('CAO steps that fail', () => {
     assert.equal(w.prs().length, 1);
   });
 
-  it('starts a step CAO no longer knows again, but never one that is still running', async () => {
+  it('starts a step CAO no longer knows on the next poll, never one that is still running', async () => {
     w.shape();
     w.cao.queue({ state: 'running' }, implementer(), reviewer('pass'));
     await w.poll();
@@ -98,7 +98,11 @@ describe('CAO steps that fail', () => {
 
     w.cao.forget(w.cao.requests[0].job_id); // CAO restarted and lost the job
     await w.poll();
+    assert.equal(w.cao.requests.length, 1); // the 404 poll starts nothing
+
+    await w.poll();
     assert.deepEqual(agents(), ['implementer', 'implementer', 'reviewer']);
+    assert.notEqual(w.cao.requests[0].job_id, w.cao.requests[1].job_id);
     assert.equal(w.prs().length, 1);
   });
 });

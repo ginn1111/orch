@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { InboxRefused, InboxUnreachable } from '../src/inbox.js';
-import { checkPrerequisites, createReporter, diffShapes, describeDiff, evaluateRules, MOCK_SAMPLES, parseArgs, questionStates } from '../src/integration-check.js';
+import { CHECK_TASKS, checkPrerequisites, checkSpecText, createReporter, diffShapes, describeDiff, evaluateRules, graphSettled, MOCK_SAMPLES, parseArgs, questionStates } from '../src/integration-check.js';
+import { readTaskGraph } from '../src/task-graph.js';
 import { createWorld } from '../testkit/world.js';
 
 const script = fileURLToPath(new URL('../bin/integration-check.js', import.meta.url));
@@ -51,6 +52,25 @@ describe('prerequisites', () => {
     assert.match((await checkPrerequisites({ ...cfg, botLogin: 'other' }, goodIo())).missing[0].message, /not other/);
     const readOnly = goodIo({ run: (c, a, o) => (c === 'herdr' ? 'status: running' : a[0] === 'repo' ? repoJson.replace('WRITE', 'READ') : o?.token ? 'bot' : 'me') });
     assert.match((await checkPrerequisites(cfg, readOnly)).missing[0].message, /READ permission/);
+  });
+});
+
+describe('a GitHub App bot', () => {
+  // An installation token has no repository role: `gh repo view` answers an empty viewerPermission.
+  const appIo = () => goodIo({ run: (c, a, o) => (c === 'herdr' ? 'status: running' : a[0] === 'repo' ? repoJson.replace('"WRITE"', '""') : o?.token ? 'x' : 'me') });
+  const app = { ...cfg, appLogin: 'gorch-bot[bot]', appPermissions: { contents: 'write', pull_requests: 'write', issues: 'write', metadata: 'read' } };
+
+  it('is judged by the permissions of its installation token, not by a repository role', async () => {
+    const { missing, facts } = await checkPrerequisites(app, appIo());
+    assert.deepEqual(missing, []);
+    assert.equal(facts.botLogin, 'gorch-bot[bot]');
+  });
+
+  it('names every permission the installation lacks', async () => {
+    const lacking = { ...app, appPermissions: { contents: 'write', pull_requests: 'read', metadata: 'read' } };
+    const { missing } = await checkPrerequisites(lacking, appIo());
+    assert.equal(missing.length, 1);
+    assert.match(missing[0].message, /lacks write for pull_requests, issues/);
   });
 });
 
@@ -108,6 +128,29 @@ describe('Inbox question states', () => {
   });
 });
 
+describe('the throwaway Task Graph', () => {
+  it('is a valid diamond: a, then b and c on a, then d on b and c', () => {
+    const graph = readTaskGraph(checkSpecText('ic-x1'));
+    assert.equal(graph.ok, true, graph.reason);
+    assert.equal(graph.spec.slug, 'ic-x1');
+    assert.deepEqual(Object.fromEntries(graph.spec.tasks.map((t) => [t.id, t.dependsOn])), { a: [], b: ['a'], c: ['a'], d: ['b', 'c'] });
+  });
+
+  it('waits while any Task can still move without a human', () => {
+    const phases = (a, b, c, d) => ({ a, b, c, d });
+    assert.equal(graphSettled(CHECK_TASKS, phases('implement', 'waiting', 'waiting', 'waiting')), false);
+    assert.equal(graphSettled(CHECK_TASKS, phases('published', 'review', 'published', 'waiting')), false);
+    assert.equal(graphSettled(CHECK_TASKS, phases('published', 'published', 'published', undefined)), false);
+    assert.equal(graphSettled(CHECK_TASKS, phases('published', 'published', 'published', 'published')), true);
+  });
+
+  it('stops once the Tasks left wait behind a Blocked Run, however far down the graph', () => {
+    assert.equal(graphSettled(CHECK_TASKS, { a: 'blocked', b: 'waiting', c: 'waiting', d: 'waiting' }), true);
+    assert.equal(graphSettled(CHECK_TASKS, { a: 'published', b: 'blocking', c: 'published', d: 'waiting' }), true);
+    assert.equal(graphSettled(CHECK_TASKS, { a: 'published', b: 'blocked', c: 'implement', d: 'waiting' }), false);
+  });
+});
+
 describe('reporter and script', () => {
   it('prints one line per check and exits non-zero on a failure', () => {
     const lines = [];
@@ -121,6 +164,7 @@ describe('reporter and script', () => {
   });
   it('parses options and rejects unknown ones', () => {
     assert.deepEqual(parseArgs(['--keep', '--timeout', '5', '--prereqs-only']), { help: false, prereqsOnly: true, keep: true, prompt: true, out: null, timeoutMinutes: 5 });
+    assert.equal(parseArgs([]).timeoutMinutes, 120);
     assert.throws(() => parseArgs(['--nope']), /unknown option/);
   });
   it('stops with a clear message before doing anything when prerequisites are missing', () => {

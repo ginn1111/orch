@@ -1,0 +1,3 @@
+advisors:
+  - name: Advisor 2
+    model: custom/orchestrator:high

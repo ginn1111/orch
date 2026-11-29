@@ -1,20 +1,22 @@
-// Pure parts of the integration check (`bin/integration-check.js`): argument parsing, prerequisite checks, the default-branch rules
-// verdict, response-shape comparison against the unit-test mocks, Inbox question states, and the pass/fail report.
+// Pure parts of the integration check (`bin/integration-check.js`): argument parsing, prerequisite checks, the throwaway Task Graph, the
+// default-branch rules verdict, response-shape comparison against the unit-test mocks, Inbox question states, and the pass/fail report.
 // Nothing here touches a real tool; the script passes in what it read. Never part of CI: the script itself needs logged-in
 // harnesses, the Inbox turned on, a bot token and model credits.
 import { InboxRefused, InboxUnreachable, questionState } from './inbox.js';
 
 export const USAGE = `Ginflow integration check: runs the plugin against the real CAO, Plannotator Inbox, Herdr and a sandbox GitHub repository.
 Run it by hand on your own machine. It needs logged-in harnesses, the Inbox turned on, a bot token and model credits; it is never part of CI.
+It shapes a four-Task diamond (a; b and c each stacked on a; d on b and c), pushes every Task branch and its PR to the sandbox, and opens
+the draft Parent PR. Four real Implementer and Reviewer runs.
 
 Usage: node gorch/bin/integration-check.js [options]
 
 Options:
   --prereqs-only        check the prerequisites, print the result and stop (starts nothing, creates nothing)
-  --keep                keep the throwaway branches, worktrees, workspace, Inbox thread and PR for inspection
+  --keep                keep the throwaway branches, worktrees, workspaces, Inbox thread and PRs for inspection
   --no-prompt           do not ask you to pick and send an Inbox answer; those two checks are skipped
   --out <dir>           where to save the real tools' responses (default: a temp directory, printed at the end)
-  --timeout <minutes>   how long to wait for the Task to be reviewed and published (default 60)
+  --timeout <minutes>   how long to wait for every Task to be reviewed and published (default 120)
   --help                this text
 
 Environment (the plugin's own, plus the sandbox):
@@ -27,7 +29,7 @@ Your own \`gh\` login (not the bot's) reads the default branch's rules. The scri
 `;
 
 export function parseArgs(argv) {
-  const args = { help: false, prereqsOnly: false, keep: false, prompt: true, out: null, timeoutMinutes: 60 };
+  const args = { help: false, prereqsOnly: false, keep: false, prompt: true, out: null, timeoutMinutes: 120 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') args.help = true;
@@ -51,6 +53,8 @@ const fail = (message) => {
 
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WRITE_ROLES = new Set(['WRITE', 'MAINTAIN', 'ADMIN']);
+/** What the plugin writes: branch pushes, pull requests, the `ready_to_merge` label. */
+const APP_WRITE_PERMISSIONS = ['contents', 'pull_requests', 'issues'];
 
 /**
  * Check every prerequisite and collect what is missing, so the operator fixes them in one go.
@@ -109,7 +113,11 @@ export async function checkPrerequisites(cfg, io) {
       const repo = JSON.parse(io.run('gh', ['repo', 'view', cfg.sandboxRepo, '--json', 'nameWithOwner,defaultBranchRef,viewerPermission'], { token: true }));
       facts.defaultBranch = repo.defaultBranchRef?.name;
       if (!facts.defaultBranch) need('sandbox repository', `${cfg.sandboxRepo} has no default branch yet; push one commit to it first.`);
-      if (!WRITE_ROLES.has(repo.viewerPermission)) need('sandbox repository', `the bot has ${repo.viewerPermission ?? 'no'} permission on ${cfg.sandboxRepo}; it needs write.`);
+      if (cfg.appPermissions) {
+        // An installation token has no repository role (`viewerPermission` is empty): the permissions GitHub granted the token are the answer.
+        const short = APP_WRITE_PERMISSIONS.filter((p) => cfg.appPermissions[p] !== 'write' && cfg.appPermissions[p] !== 'admin');
+        if (short.length > 0) need('sandbox repository', `the GitHub App's installation on ${cfg.sandboxRepo} lacks write for ${short.join(', ')}; grant it in the App's Permissions & events, then accept the change on the installation.`);
+      } else if (!WRITE_ROLES.has(repo.viewerPermission)) need('sandbox repository', `the bot has ${repo.viewerPermission ?? 'no'} permission on ${cfg.sandboxRepo}; it needs write.`);
     } catch (error) {
       need('sandbox repository', `the bot cannot read ${cfg.sandboxRepo} (${collapseWhitespace(error.message)}).`);
     }
@@ -146,6 +154,38 @@ export function evaluateRules(rules, rulesets) {
   }
   if (bypassActors.length > 0) problems.push(`bypass actors exist: ${bypassActors.join('; ')}`);
   return { problems, facts: { approvals, lastPushApproval, bypassActors } };
+}
+
+// ---- the throwaway Task Graph ----------------------------------------------------------------------------------------
+
+/**
+ * The diamond the check shapes: `a` at the shaped commit, `b` and `c` each stacked on `a` (their PRs target `a`'s branch), `d` on both
+ * (its branch merges their reviewed heads; its PR targets the Parent Branch). Each Task writes its own file, so the heads never conflict.
+ */
+export const CHECK_TASKS = [
+  { id: 'a', title: 'Add the integration check file', dependsOn: [], criterion: 'AC-1', text: 'The file INTEGRATION_CHECK.md exists at the repository root and contains the line "ginflow integration check".' },
+  { id: 'b', title: 'Add the first stacked note', dependsOn: ['a'], criterion: 'AC-2', text: 'The file integration-check/b.md exists and contains the line "stacked on a".' },
+  { id: 'c', title: 'Add the second stacked note', dependsOn: ['a'], criterion: 'AC-3', text: 'The file integration-check/c.md exists and contains the line "stacked on a".' },
+  { id: 'd', title: 'Add the joined note', dependsOn: ['b', 'c'], criterion: 'AC-4', text: 'The file integration-check/d.md exists and contains the line "joined b and c".' },
+];
+
+/** The Shaped Spec of `CHECK_TASKS` under `slug`. */
+export function checkSpecText(slug) {
+  const tasks = CHECK_TASKS.map(({ id, title, dependsOn, criterion }) => `  - id: ${id}\n    title: ${title}\n${dependsOn.length > 0 ? `    depends_on: [${dependsOn.join(', ')}]\n` : ''}    acceptance: [${criterion}]`);
+  const criteria = CHECK_TASKS.map(({ criterion, text }) => `- **${criterion}**: ${text} Change no other file. Commit it.`);
+  return `---\nslug: ${slug}\nstatus: shaped\nfollowup_count: 0\ntasks:\n${tasks.join('\n')}\n---\n\n# Spec: integration check\n\n## Acceptance criteria\n\n${criteria.join('\n')}\n`;
+}
+
+const STUCK = new Set(['blocking', 'blocked']);
+
+/**
+ * Nothing more happens without a human: every Task is published, a Blocked Run, or waiting behind one (directly or further up the graph).
+ * `phases`: Task id -> its phase, undefined while not recorded.
+ */
+export function graphSettled(defs, phases) {
+  const byId = new Map(defs.map((d) => [d.id, d]));
+  const stuck = (id) => STUCK.has(phases[id]) || (phases[id] === 'waiting' && byId.get(id).dependsOn.some(stuck));
+  return defs.every(({ id }) => phases[id] === 'published' || stuck(id));
 }
 
 // ---- real responses against the unit-test mocks ---------------------------------------------------------------------

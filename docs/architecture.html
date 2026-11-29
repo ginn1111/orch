@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ginflow light orchestrator: system architecture</title>
+<style>
+  :root {
+    --bg: #f3f5f8;
+    --surface: #ffffff;
+    --ink: #17202b;
+    --muted: #586476;
+    --line: #8d99a8;
+    --rule: #cfd6df;
+    --zone: #e9eef4;
+    --accent: #2450c8;
+    --accent-soft: #dfe7fb;
+    --decide: #a35f00;
+    --ok: #1f7049;
+    --sans: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+    --mono: "SF Mono", ui-monospace, "Cascadia Mono", Menlo, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e131a; --surface: #161e29; --ink: #e5eaf1; --muted: #97a3b4; --line: #6f7d90;
+      --rule: #2e3b4c; --zone: #121a24; --accent: #84a6ff; --accent-soft: #1c2a4a;
+      --decide: #f0a945; --ok: #62c491; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0e131a; --surface: #161e29; --ink: #e5eaf1; --muted: #97a3b4; --line: #6f7d90;
+    --rule: #2e3b4c; --zone: #121a24; --accent: #84a6ff; --accent-soft: #1c2a4a;
+    --decide: #f0a945; --ok: #62c491; color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f3f5f8; --surface: #ffffff; --ink: #17202b; --muted: #586476; --line: #8d99a8;
+    --rule: #cfd6df; --zone: #e9eef4; --accent: #2450c8; --accent-soft: #dfe7fb;
+    --decide: #a35f00; --ok: #1f7049; color-scheme: light;
+  }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
+  .page { max-width: 1560px; margin: 0 auto; padding: 28px 28px 48px; display: grid; gap: 22px; }
+
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
+  .eyebrow { font: 600 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  h1 { margin: 8px 0 6px; font-size: 26px; line-height: 1.2; font-weight: 600; text-wrap: balance; }
+  .lede { margin: 0; max-width: 68ch; color: var(--muted); }
+  code { font: 0.86em var(--mono); }
+
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .theme { flex: none; border: 1px solid var(--rule); background: var(--surface); border-radius: 4px; padding: 6px 12px; font-size: 13px; }
+
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 22px; align-items: start; }
+  @media (max-width: 1180px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+
+  figure { margin: 0; display: grid; gap: 10px; }
+  .canvas { overflow-x: auto; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; }
+  .canvas svg { display: block; width: 100%; min-width: 980px; height: auto; }
+  figcaption { display: flex; flex-wrap: wrap; gap: 18px; font-size: 12.5px; color: var(--muted); }
+  .key { display: inline-flex; align-items: center; gap: 7px; }
+  .key svg { flex: none; }
+
+  /* SVG */
+  .zone rect { fill: var(--zone); stroke: var(--line); stroke-width: 1; stroke-dasharray: 5 4; }
+  .zone .zname { font: 600 11px var(--mono); letter-spacing: .12em; fill: var(--ink); }
+  .zone .znote { font: 11.5px var(--sans); fill: var(--muted); }
+  .node .box { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+  .node.container > .box { fill: none; stroke: var(--ink); stroke-width: 1; }
+  .node .ghost { fill: var(--surface); stroke: var(--rule); stroke-width: 1; }
+  .node .title { font: 600 13.5px var(--sans); fill: var(--ink); }
+  .node .line { font: 11px var(--mono); fill: var(--muted); }
+  .node .chip { fill: var(--accent-soft); stroke: none; }
+  .node .chiptext { font: 600 11px var(--sans); fill: var(--ink); }
+  .node.person .box { stroke: var(--ink); }
+  .node.decide .box { stroke: var(--decide); }
+  .node.publish .box { stroke: var(--ok); }
+
+  .edge path { fill: none; stroke: var(--line); stroke-width: 1.4; }
+  .edge.dashed path { stroke-dasharray: 3 4; }
+  .edge text { font: 11px var(--sans); fill: var(--muted); paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+  .mk { fill: var(--line); }
+  .mk-on { fill: var(--accent); }
+
+  svg .edge, svg .node, svg .zone { transition: opacity .18s ease; }
+  svg.focus .edge, svg.focus .node:not(.container) { opacity: .22; }
+  svg.focus .edge.in-flow, svg.focus .node.in-flow { opacity: .62; }
+  svg.focus .edge.on, svg.focus .node.on { opacity: 1; }
+  .edge.on path { stroke: var(--accent); stroke-width: 2.6; }
+  .edge.on text { fill: var(--ink); font-weight: 600; }
+  .node.on > .box { stroke: var(--accent); stroke-width: 2.2; }
+  @media (prefers-reduced-motion: reduce) { svg .edge, svg .node, svg .zone { transition: none; } }
+
+  /* Flow panel */
+  .panel { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 18px; display: grid; gap: 14px; }
+  .panel h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .flows { display: flex; flex-wrap: wrap; gap: 6px; }
+  .flows button { border: 1px solid var(--rule); background: transparent; border-radius: 4px; padding: 5px 10px; font-size: 13px; }
+  .flows button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--surface); }
+  .summary { margin: 0; font-size: 13.5px; color: var(--muted); }
+  ol.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; counter-reset: s; }
+  ol.steps li { counter-increment: s; }
+  ol.steps button {
+    width: 100%; text-align: left; border: 0; background: transparent; border-radius: 4px;
+    padding: 7px 8px 7px 36px; position: relative; font-size: 13.5px; line-height: 1.45;
+  }
+  ol.steps button::before {
+    content: counter(s); position: absolute; left: 8px; top: 7px; width: 20px; height: 20px; border-radius: 50%;
+    border: 1px solid var(--line); font: 600 10.5px/18px var(--mono); text-align: center; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  ol.steps button:hover { background: var(--zone); }
+  ol.steps button[aria-current="step"] { background: var(--accent-soft); }
+  ol.steps button[aria-current="step"]::before { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+  .stepper { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--muted); }
+  .stepper button { border: 1px solid var(--rule); background: transparent; border-radius: 4px; padding: 4px 10px; font-size: 13px; }
+  .stepper button:disabled { opacity: .4; cursor: default; }
+  .stepper span { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .hint { margin: 0; font-size: 12px; color: var(--muted); }
+
+  .notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 22px; }
+  .notes section { display: grid; gap: 8px; align-content: start; }
+  .notes h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .notes ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13.5px; max-width: 65ch; }
+  details { font-size: 13.5px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  details ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <div class="eyebrow">Ginflow light orchestrator · system topology</div>
+      <h1>Shaped spec in, reviewed task PRs out</h1>
+      <p class="lede">Everything runs on the operator's machine except the Plannotator Inbox, which runs alone on a VPS. The Herdr plugin is the only component that reaches across to the Inbox and to GitHub.</p>
+    </div>
+    <button class="theme" id="theme" type="button">Dark theme</button>
+  </header>
+
+  <div class="layout">
+    <figure>
+      <div class="canvas">
+        <svg id="diagram" viewBox="0 0 1280 676" role="img" aria-labelledby="dg-title dg-desc">
+          <title id="dg-title">Ginflow orchestrator architecture</title>
+          <desc id="dg-desc">Three regions: the operator's machine holds the target repository, Herdr with the ginflow plugin, the CAO server, the workers, and the Git worktrees. A VPS holds the Plannotator Inbox. GitHub holds task PRs, the Parent PR, and the main-branch ruleset. The plugin connects to the repository, worktrees, CAO, Herdr workspaces, the Inbox over an SSH command, and GitHub with a bot token. The Decision Maker reaches the Inbox over an SSH tunnel; a human reviewer merges PRs on GitHub. A text list of every connection follows the diagram.</desc>
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0,1 L10,5 L0,9 z"/></marker>
+            <marker id="arr-on" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mk-on" d="M0,1 L10,5 L0,9 z"/></marker>
+          </defs>
+          <g id="zones"></g>
+          <g id="edges"></g>
+          <g id="nodes"></g>
+        </svg>
+      </div>
+      <figcaption>
+        <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="6" fill="none" stroke="currentColor"/></svg>person</span>
+        <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="2" fill="none" stroke="currentColor"/></svg>component</span>
+        <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" fill="none" stroke="currentColor" stroke-dasharray="4 3"/></svg>machine or service boundary</span>
+        <span class="key"><svg width="34" height="10" aria-hidden="true"><path d="M1,5 H26" stroke="currentColor" stroke-width="1.4"/><path d="M24,1 L32,5 L24,9 z" fill="currentColor"/></svg>call or write (two heads: plugin polls the reply)</span>
+        <span class="key"><svg width="34" height="10" aria-hidden="true"><path d="M1,5 H32" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 4"/></svg>shared storage</span>
+      </figcaption>
+    </figure>
+
+    <aside class="panel" aria-labelledby="flow-heading">
+      <h2 id="flow-heading">Trace a flow</h2>
+      <div class="flows" id="flows" role="group" aria-label="Flows"></div>
+      <p class="summary" id="summary"></p>
+      <ol class="steps" id="steps"></ol>
+      <div class="stepper" id="stepper">
+        <button type="button" id="prev">Previous</button>
+        <button type="button" id="next">Next</button>
+        <span id="pos"></span>
+      </div>
+      <p class="hint">Pick a step to light up its connections. Arrow keys step through the flow once a step has focus.</p>
+    </aside>
+  </div>
+
+  <div class="notes">
+    <section>
+      <h2>Boundaries that hold</h2>
+      <ul>
+        <li>A Blocked Run is never pushed. Its commits stay in its worktree; its questions and patch go to the Inbox.</li>
+        <li>Workers return verdicts and commits only. They never post to the Inbox or GitHub.</li>
+        <li>The bot's GitHub token goes only to <code>gh</code> and <code>git push</code>, never to CAO or a worker.</li>
+        <li>Neither the plugin nor any agent merges a PR. A human merges every task PR and the Parent PR; the ruleset on <code>main</code> requires approval from someone other than the last pusher.</li>
+      </ul>
+    </section>
+    <section>
+      <h2>Where state lives</h2>
+      <ul>
+        <li>Human-written: spec frontmatter (<code>status</code>, Task Graph) on the Parent Branch.</li>
+        <li>Derived every poll: Git branches, CAO step results, Inbox threads, PR state. The plugin never writes runtime state into the frontmatter.</li>
+        <li>Only what can't be derived goes in the plugin's state file (<code>state.json</code>, <code>requests.jsonl</code>, poll lock).</li>
+      </ul>
+    </section>
+    <section>
+      <h2>Connections as text</h2>
+      <details>
+        <summary>All 13 connections</summary>
+        <ul id="edge-list"></ul>
+      </details>
+    </section>
+  </div>
+</div>
+
+<script>
+(() => {
+  const NS = 'http://www.w3.org/2000/svg';
+
+  const zones = [
+    { x: 185, y: 18, w: 620, h: 640, name: "OPERATOR'S MACHINE", note: 'trusted local processes' },
+    { x: 835, y: 18, w: 270, h: 262, name: 'VPS', note: 'runs the Inbox only' },
+    { x: 835, y: 310, w: 270, h: 348, name: 'GITHUB', note: 'receives only reviewed work' },
+  ];
+
+  const nodes = {
+    author:     { x: 10,   y: 95,  w: 130, h: 62, kind: 'person', title: 'Spec author', lines: ['also the operator'] },
+    repo:       { x: 215,  y: 70,  w: 220, h: 100, title: 'Target repository', lines: ['Parent Branch', 'docs/shaped/{slug}.md', '.ginflow/ prompts, workflow'] },
+    herdr:      { x: 535,  y: 60,  w: 240, h: 245, kind: 'container', title: 'Herdr' },
+    plugin:     { x: 553,  y: 92,  w: 204, h: 123, title: 'ginflow-plugin', lines: ['poll every 60–120 s', 'handoff · stacker · verdict', 'inbox bridge · publisher'] },
+    workspaces: { x: 553,  y: 235, w: 150, h: 55, title: 'Task workspaces', lines: ['status label each'] },
+    cao:        { x: 535,  y: 360, w: 240, h: 80, title: 'CAO server', lines: ['HTTP API · tmux sessions', 'harness-agnostic runtime'] },
+    workers:    { x: 535,  y: 480, w: 240, h: 150, kind: 'workers', title: 'Workers', lines: ['claude · gemini · codex', 'fresh context per step'] },
+    worktrees:  { x: 215,  y: 430, w: 220, h: 200, kind: 'stack', title: 'Git worktrees', lines: ['.worktrees/{slug}/{task_id}', 'on feat/{slug}/{task_id}', 'one per Task, stacked', 'on its dependencies', 'pruned when its PR merges'] },
+    inbox:      { x: 860,  y: 90,  w: 220, h: 150, kind: 'decide', title: 'Plannotator Inbox', lines: ['binds 127.0.0.1', 'thread per Task:', 'ginflow/{slug}/{task_id}', 'questions + patch'] },
+    taskprs:    { x: 860,  y: 375, w: 220, h: 80, kind: 'publish', title: 'Task PRs', lines: ['stacked on dependencies', 'label ready_to_merge'] },
+    parentpr:   { x: 860,  y: 475, w: 220, h: 70, kind: 'publish', title: 'Parent PR → main', lines: ['opens draft, then ready'] },
+    ruleset:    { x: 860,  y: 565, w: 220, h: 70, title: 'Ruleset on main', lines: ['human approval required'] },
+    dm:         { x: 1135, y: 135, w: 135, h: 62, kind: 'person', title: 'Decision Maker', lines: ['answers questions'] },
+    merger:     { x: 1135, y: 385, w: 135, h: 62, kind: 'person', title: 'Human reviewer', lines: ['merges every PR'] },
+  };
+
+  // from/to name the endpoints for the text list; both = plugin also reads the reply.
+  const edges = {
+    shaped:   { from: 'author', to: 'repo', d: 'M140,126 H213', label: [[178, 112, 'commit'], [178, 146, 'status: shaped']], text: 'commits status: shaped on the shaping branch, which becomes the Parent Branch' },
+    actions:  { from: 'author', to: 'herdr', d: 'M75,95 V46 H655 V58', label: [[612, 40, 'Herdr actions: attach · block · rerun']], text: 'invokes Herdr actions: attach a terminal, block a published Task, re-run a Task' },
+    handoff:  { from: 'plugin', to: 'repo', d: 'M551,125 H437', label: [[486, 103, 'reads spec at'], [486, 118, 'shaped commit']], text: 'detects the shaped commit and reads the Task Graph at that commit' },
+    stack:    { from: 'plugin', to: 'worktrees', d: 'M551,190 H495 V530 H437', label: [[495, 315, 'creates branch'], [495, 330, '+ worktree,'], [495, 345, 'merges deps']], text: 'creates each Task branch and worktree, stacked on reviewed dependency heads (merge --no-ff, never rebase)' },
+    shares:   { from: 'repo', to: 'worktrees', d: 'M325,170 V428', dashed: true, noArrow: true, label: [[325, 300, 'shares .git']], text: 'shares one Git repository with every worktree' },
+    report:   { from: 'plugin', to: 'workspaces', d: 'M628,215 V233', label: [], text: 'opens one worktree workspace per Task, reports its status label, raises notifications' },
+    runstep:  { from: 'plugin', to: 'cao', d: 'M730,217 V358', both: true, label: [[640, 324, 'POST /terminals/run-step'], [640, 339, 'GET /handoff-results/{job_id}']], text: 'starts each role as a CAO step (POST /terminals/run-step, working_directory = worktree) and polls GET /handoff-results/{job_id}' },
+    spawn:    { from: 'cao', to: 'workers', d: 'M655,442 V478', label: [[663, 463, 'agent profile per role']], anchor: 'start', text: 'runs the Implementer, Reviewer, or Scribe with the agent profile from .ginflow/workflow.yaml' },
+    commit:   { from: 'workers', to: 'worktrees', d: 'M533,565 H437', label: [[485, 580, 'edit · commit'], [485, 595, 'cwd = worktree']], text: 'edit and commit inside the Task worktree' },
+    inboxcall:{ from: 'plugin', to: 'inbox', d: 'M759,115 H858', both: true, label: [[805, 92, 'ssh …'], [805, 107, 'inbox call']], text: 'posts Blocked Runs, polls read_thread, resolves threads through the configured Inbox command' },
+    publish:  { from: 'plugin', to: 'taskprs', d: 'M759,160 H820 V415 H858', both: true, label: [[826, 292, 'git push · gh, bot token']], anchor: 'start', text: 'pushes reviewed branches, opens task PRs and the Parent PR, sets ready_to_merge, polls PR state' },
+    answer:   { from: 'dm', to: 'inbox', d: 'M1135,166 H1082', label: [[1108, 150, 'SSH tunnel'], [1108, 186, 'or tailnet']], text: 'answers the Blocked Run questions over an SSH tunnel or tailnet' },
+    merge:    { from: 'merger', to: 'taskprs', d: 'M1135,416 H1082', label: [[1108, 400, 'approves'], [1108, 436, '& merges']], text: 'approves and merges every task PR and the Parent PR' },
+  };
+
+  const flows = [
+    { id: 'all', name: 'All connections', summary: 'The whole topology, nothing traced. Pick a flow to follow one path through it.', steps: [] },
+    { id: 'happy', name: 'Spec → PRs', summary: 'A Task passes review and is published; once every Task is published, the Parent PR opens.', steps: [
+      { e: ['shaped'], n: ['author', 'repo'], t: 'The author commits the spec with status: shaped. That branch is now the Parent Branch.' },
+      { e: ['handoff'], n: ['plugin', 'repo'], t: 'The next poll sees the shaped commit, reads and validates the Task Graph. Each shaped commit hands off once.' },
+      { e: ['report'], n: ['plugin', 'workspaces'], t: 'One Herdr worktree workspace per Task, labelled with its state.' },
+      { e: ['stack', 'shares'], n: ['plugin', 'worktrees', 'repo'], t: 'A ready Task gets feat/{slug}/{task_id}: from the shaped commit, or stacked on its dependencies\' reviewed heads.' },
+      { e: ['runstep', 'spawn', 'commit'], n: ['plugin', 'cao', 'workers', 'worktrees'], t: 'CAO runs the Implementer in that worktree. It builds only the Task\'s acceptance criteria.' },
+      { e: ['runstep', 'spawn'], n: ['plugin', 'cao', 'workers'], t: 'A fresh Reviewer checks git diff {base}...HEAD and returns a Review Verdict. defects loops back, up to max_review_loops.' },
+      { e: ['publish'], n: ['plugin', 'taskprs'], t: 'pass: the plugin pushes the branch, opens the task PR, and labels it ready_to_merge.' },
+      { e: ['publish'], n: ['plugin', 'parentpr'], t: 'Every remaining Task is ready: a draft Parent PR into main. It turns ready once the Parent Branch holds every reviewed head.' },
+      { e: ['merge'], n: ['merger', 'taskprs', 'parentpr', 'ruleset'], t: 'A human approves and merges. The ruleset blocks main without human approval.' },
+    ]},
+    { id: 'blocked', name: 'Blocked Run', summary: 'Work that hits a Decision Boundary stays off GitHub until a Decision Maker answers.', steps: [
+      { e: ['runstep'], n: ['plugin', 'cao'], t: 'The verdict is escalate or loops_exhausted, or merging dependencies conflicted. Nothing is pushed.' },
+      { e: ['inboxcall'], n: ['plugin', 'inbox'], t: 'One message to ginflow/{slug}/{task_id}: a question per open Decision Boundary, the patch inline, an idempotency key.' },
+      { e: ['report'], n: ['plugin', 'workspaces'], t: 'The Task shows NEED_DECISION and Herdr raises a notification. Tasks stacked on it wait.' },
+      { e: ['answer'], n: ['dm', 'inbox'], t: 'The Decision Maker answers in the Inbox. Reaching the VPS is the authorization boundary.' },
+      { e: ['inboxcall'], n: ['plugin', 'inbox'], t: 'The plugin polls read_thread with its cursor and acts once every question is answered: RECONCILING.' },
+      { e: ['runstep', 'spawn', 'commit'], n: ['plugin', 'cao', 'workers', 'worktrees'], t: 'The Scribe records the decision in the spec on the Task branch, or writes a draft Follow-up Spec for new scope.' },
+      { e: ['runstep', 'spawn'], n: ['plugin', 'cao', 'workers'], t: 'The Task restarts at Implement and goes through the Review Gate again.' },
+      { e: ['actions', 'commit'], n: ['author', 'herdr', 'worktrees'], t: 'Or: fix it manually through attach, then the Review Gate reruns. Abandon prunes the worktree and deletes the branch.' },
+    ]},
+    { id: 'change', name: 'Change published work', summary: 'Changes to a published PR are requested from Herdr, never through PR comments.', steps: [
+      { e: ['actions'], n: ['author', 'herdr'], t: 'The operator runs block on a published Task\'s workspace.' },
+      { e: ['publish'], n: ['plugin', 'taskprs'], t: 'The plugin removes ready_to_merge from its PR.' },
+      { e: ['inboxcall', 'report'], n: ['plugin', 'inbox', 'workspaces'], t: 'A question opens in the Task\'s Inbox thread; every Task stacked on it is held.' },
+      { e: ['answer', 'runstep', 'spawn'], n: ['dm', 'inbox', 'plugin', 'cao', 'workers'], t: 'The decision is applied as for any Blocked Run, then the fix is reviewed.' },
+      { e: ['publish'], n: ['plugin', 'taskprs'], t: 'The fix passes review: the PR is updated with the new reviewed head.' },
+      { e: ['stack', 'runstep'], n: ['plugin', 'worktrees', 'cao'], t: 'That head is merged, never rebased, into each dependent branch as its new base. Dependents are reviewed again.' },
+    ]},
+    { id: 'merge', name: 'Merge & cleanup', summary: 'A human merge is what retires a Task\'s worktree, workspace, and thread.', steps: [
+      { e: ['merge'], n: ['merger', 'taskprs'], t: 'A human merges a task PR.' },
+      { e: ['publish'], n: ['plugin', 'taskprs'], t: 'The plugin sees it on the next poll and retargets PRs stacked on that branch to its base.' },
+      { e: ['stack'], n: ['plugin', 'worktrees'], t: 'The Task\'s worktree is removed.' },
+      { e: ['report', 'inboxcall'], n: ['plugin', 'workspaces', 'inbox'], t: 'Its Herdr workspace closes and its Inbox thread is resolved.' },
+    ]},
+  ];
+
+  const svg = document.getElementById('diagram');
+  const el = (tag, attrs = {}, parent) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+  const text = (parent, x, y, cls, str, anchor) => {
+    const t = el('text', { x, y, class: cls }, parent);
+    if (anchor) t.setAttribute('text-anchor', anchor);
+    t.textContent = str;
+    return t;
+  };
+
+  const gz = document.getElementById('zones');
+  for (const z of zones) {
+    const g = el('g', { class: 'zone' }, gz);
+    el('rect', { x: z.x, y: z.y, width: z.w, height: z.h, rx: 6 }, g);
+    text(g, z.x + 16, z.y + 22, 'zname', z.name);
+    const nameLen = z.name.length * 8 + 26;
+    text(g, z.x + nameLen, z.y + 22, 'znote', z.note);
+  }
+
+  const gn = document.getElementById('nodes');
+  const nodeEls = {};
+  for (const [id, n] of Object.entries(nodes)) {
+    const g = el('g', { class: `node ${n.kind || ''}`, 'data-id': id }, gn);
+    nodeEls[id] = g;
+    if (n.kind === 'stack') {
+      el('rect', { class: 'ghost', x: n.x + 10, y: n.y - 10, width: n.w, height: n.h, rx: 3 }, g);
+      el('rect', { class: 'ghost', x: n.x + 5, y: n.y - 5, width: n.w, height: n.h, rx: 3 }, g);
+    }
+    const r = n.kind === 'person' ? n.h / 2 : 3;
+    el('rect', { class: 'box', x: n.x, y: n.y, width: n.w, height: n.h, rx: r }, g);
+    const cx = n.x + n.w / 2;
+    const centered = n.kind === 'person';
+    const tx = centered ? cx : n.x + 14;
+    const anchor = centered ? 'middle' : null;
+    let y = n.kind === 'person' ? n.y + 27 : n.y + 24;
+    text(g, tx, y, 'title', n.title, anchor);
+    y += 7;
+    if (n.kind === 'workers') {
+      const roles = ['Implementer', 'Reviewer', 'Scribe'];
+      const widths = [86, 70, 52];
+      let x = n.x + 14;
+      roles.forEach((role, i) => {
+        el('rect', { class: 'chip', x, y: y + 4, width: widths[i], height: 24, rx: 3 }, g);
+        text(g, x + widths[i] / 2, y + 20, 'chiptext', role, 'middle');
+        x += widths[i] + 6;
+      });
+      y += 34;
+    }
+    for (const line of n.lines || []) {
+      y += 16;
+      text(g, tx, y, 'line', line, anchor);
+    }
+  }
+
+  const ge = document.getElementById('edges');
+  const edgeEls = {};
+  for (const [id, e] of Object.entries(edges)) {
+    const g = el('g', { class: `edge${e.dashed ? ' dashed' : ''}`, 'data-id': id }, ge);
+    edgeEls[id] = g;
+    const p = el('path', { d: e.d }, g);
+    if (!e.noArrow) p.setAttribute('marker-end', 'url(#arr)');
+    if (e.both) p.setAttribute('marker-start', 'url(#arr)');
+    for (const [x, y, s] of e.label) text(g, x, y, '', s, e.anchor || 'middle');
+  }
+
+  // Text alternative for every connection.
+  const list = document.getElementById('edge-list');
+  for (const e of Object.values(edges)) {
+    const li = document.createElement('li');
+    li.textContent = `${nodes[e.from].title} → ${nodes[e.to].title}: ${e.text}.`;
+    list.appendChild(li);
+  }
+
+  // Flow tracing.
+  const flowsEl = document.getElementById('flows');
+  const stepsEl = document.getElementById('steps');
+  const summaryEl = document.getElementById('summary');
+  const prev = document.getElementById('prev');
+  const next = document.getElementById('next');
+  const pos = document.getElementById('pos');
+  let flow = flows[0];
+  let step = -1;
+
+  const setMarker = (g, on) => {
+    const p = g.querySelector('path');
+    const url = on ? 'url(#arr-on)' : 'url(#arr)';
+    if (p.hasAttribute('marker-end')) p.setAttribute('marker-end', url);
+    if (p.hasAttribute('marker-start')) p.setAttribute('marker-start', url);
+  };
+
+  function paint() {
+    const inFlowE = new Set(flow.steps.flatMap(s => s.e));
+    const inFlowN = new Set(flow.steps.flatMap(s => s.n));
+    const cur = flow.steps[step];
+    const onE = new Set(cur ? cur.e : []);
+    const onN = new Set(cur ? cur.n : []);
+    svg.classList.toggle('focus', flow.steps.length > 0);
+    for (const [id, g] of Object.entries(edgeEls)) {
+      g.classList.toggle('in-flow', inFlowE.has(id));
+      g.classList.toggle('on', onE.has(id));
+      setMarker(g, onE.has(id));
+    }
+    for (const [id, g] of Object.entries(nodeEls)) {
+      g.classList.toggle('in-flow', inFlowN.has(id));
+      g.classList.toggle('on', onN.has(id));
+    }
+    stepsEl.querySelectorAll('button').forEach((b, i) => {
+      if (i === step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+    });
+    const n = flow.steps.length;
+    document.getElementById('stepper').hidden = n === 0;
+    prev.disabled = step <= 0;
+    next.disabled = step >= n - 1;
+    pos.textContent = n ? (step < 0 ? `${n} steps` : `Step ${step + 1} of ${n}`) : '';
+  }
+
+  function selectFlow(f) {
+    flow = f;
+    step = f.steps.length ? 0 : -1;
+    flowsEl.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.id === f.id)));
+    summaryEl.textContent = f.summary;
+    stepsEl.replaceChildren();
+    f.steps.forEach((s, i) => {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = s.t;
+      b.addEventListener('click', () => { step = i; paint(); });
+      li.appendChild(b);
+      stepsEl.appendChild(li);
+    });
+    paint();
+  }
+
+  function go(delta, focus) {
+    const n = flow.steps.length;
+    if (!n) return;
+    step = Math.min(n - 1, Math.max(0, step + delta));
+    paint();
+    if (focus) stepsEl.querySelectorAll('button')[step].focus();
+  }
+
+  for (const f of flows) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.id = f.id;
+    b.textContent = f.name;
+    b.addEventListener('click', () => selectFlow(f));
+    flowsEl.appendChild(b);
+  }
+  prev.addEventListener('click', () => go(-1));
+  next.addEventListener('click', () => go(1));
+  stepsEl.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') { ev.preventDefault(); go(1, true); }
+    if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') { ev.preventDefault(); go(-1, true); }
+  });
+
+  // Theme toggle: the attribute overrides the OS preference both ways.
+  const root = document.documentElement;
+  const themeBtn = document.getElementById('theme');
+  const isDark = () => root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  const label = () => { themeBtn.textContent = isDark() ? 'Light theme' : 'Dark theme'; };
+  themeBtn.addEventListener('click', () => { root.dataset.theme = isDark() ? 'light' : 'dark'; label(); });
+  label();
+
+  selectFlow(flows[1]);
+})();
+</script>
+</body>
+</html>

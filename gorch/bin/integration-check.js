@@ -1,20 +1,21 @@
 #!/usr/bin/env node
-// Integration check: run BY HAND on the operator's machine, never in CI. It drives one throwaway one-Task Shaped Spec through the REAL
-// cao-server, a local Plannotator Inbox, Herdr and a sandbox GitHub repository, and prints one PASS/FAIL line per check.
-// It costs model credits (a real Implementer and Reviewer run) and never attempts a merge. `--help` explains everything.
+// Integration check: run BY HAND on the operator's machine, never in CI. It drives one throwaway four-Task Shaped Spec (a diamond: a; b and c
+// stacked on a; d on b and c) through the REAL cao-server, a local Plannotator Inbox, Herdr and a sandbox GitHub repository, pushes every
+// Task branch and its PR to the sandbox, opens the draft Parent PR, and prints one PASS/FAIL line per check.
+// It costs model credits (four real Implementer and Reviewer runs) and never attempts a merge. `--help` explains everything.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { postBlock, recordBlock, taskKey } from '../src/task-lifecycle.js';
+import { postBlock, recordBlock, taskBranch, taskKey } from '../src/task-lifecycle.js';
 import { createCao } from '../src/cao.js';
-import { envWithToken, envWithoutToken, loadConfig } from '../src/config.js';
+import { envWithToken, envWithoutToken, loadConfig, PROJECT_FILE } from '../src/config.js';
 import { createGit, run } from '../src/git.js';
 import { findShapedCommits } from '../src/handoff.js';
-import { appBotLogin, installationToken } from '../src/github-app.js';
+import { appBotLogin, installationAccess } from '../src/github-app.js';
 import { createInbox, threadName } from '../src/inbox.js';
-import { checkPrerequisites, createReporter, describeDiff, diffShapes, evaluateRules, MOCK_SAMPLES, parseArgs, questionStates, threadMessages, USAGE } from '../src/integration-check.js';
+import { CHECK_TASKS, checkPrerequisites, checkSpecText, createReporter, describeDiff, diffShapes, evaluateRules, graphSettled, MOCK_SAMPLES, parseArgs, questionStates, threadMessages, USAGE } from '../src/integration-check.js';
 import { createContext, poll } from '../src/poll.js';
 import { READY_LABEL } from '../src/publisher.js';
 import { loadState, saveState } from '../src/state.js';
@@ -48,8 +49,8 @@ const base = loadConfig();
 const sandboxName = process.env.GINFLOW_SANDBOX_REPO;
 // A GitHub App bot: its installation token for the sandbox, and its `{slug}[bot]` login (`gh api user` is refused to installation tokens).
 const sandboxOwnerRepo = /^([^/]+)\/([^/]+)$/.exec(sandboxName ?? '');
-const appToken = base.githubApp && sandboxOwnerRepo ? await installationToken(base.githubApp, { owner: sandboxOwnerRepo[1], repo: sandboxOwnerRepo[2] }) : undefined;
-const cfg = { caoUrl: base.caoUrl, botToken: base.githubToken ?? appToken, botLogin: process.env.GINFLOW_BOT_LOGIN, appLogin: base.githubApp ? await appBotLogin(base) : undefined, sandboxRepo: sandboxName };
+const app = base.githubApp && sandboxOwnerRepo ? await installationAccess(base.githubApp, { owner: sandboxOwnerRepo[1], repo: sandboxOwnerRepo[2] }) : undefined;
+const cfg = { caoUrl: base.caoUrl, botToken: base.githubToken ?? app?.token, appPermissions: app?.permissions, botLogin: process.env.GINFLOW_BOT_LOGIN, appLogin: base.githubApp ? await appBotLogin(base) : undefined, sandboxRepo: sandboxName };
 const botEnv = envWithToken({ githubToken: cfg.botToken });
 const ownEnv = envWithoutToken(); // the operator's own `gh` login
 
@@ -75,9 +76,9 @@ const report = createReporter();
 const id = Date.now().toString(36);
 const slug = `ic-${id}`;
 const parentBranch = `ginflow-check/${id}/parent`;
-const taskId = 't1';
-const key = taskKey({ slug, taskId });
-const forcedKey = taskKey({ slug, taskId: 't1-forced' });
+const FORCED_ID = 'a-forced';
+const keyOf = (taskId) => taskKey({ slug, taskId });
+const forcedKey = keyOf(FORCED_ID);
 const work = mkdtempSync(join(tmpdir(), 'ginflow-check-'));
 const outDir = args.out ?? mkdtempSync(join(tmpdir(), 'ginflow-check-responses-'));
 const clone = join(work, 'sandbox');
@@ -85,7 +86,7 @@ const stateDir = join(work, 'state');
 const stateDirForced = join(work, 'state-forced');
 mkdirSync(outDir, { recursive: true });
 
-const made = { messages: new Set(), prs: [], workspaceId: null };
+const made = { messages: new Set() };
 const responses = []; // { name, mock, real }
 let saved = 0;
 const save = (name, real, mock) => {
@@ -126,8 +127,24 @@ globalThis.fetch = async (url, init) => {
   return res;
 };
 
-const configFor = (dir) => ({ ...base, repo: clone, stateDir: dir, githubToken: cfg.botToken, submitGraceMs: 5000 });
+const configFor = (dir) => ({ ...base, repo: clone, stateDir: dir, githubToken: cfg.botToken, defaultBranch: facts.defaultBranch, submitGraceMs: 5000 });
 const log = (line) => report.info(line);
+/** Task id -> its record in the real state, undefined while not recorded. */
+const tasksNow = () => {
+  const { tasks } = loadState(stateDir);
+  return Object.fromEntries(CHECK_TASKS.map(({ id }) => [id, tasks[keyOf(id)]]));
+};
+const handoffNow = () => Object.values(loadState(stateDir).handoffs).find((h) => h.slug === slug);
+const isAncestor = (ancestor, rev) => {
+  try {
+    git('merge-base', '--is-ancestor', ancestor, rev);
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** The branch a Task's PR targets: its one dependency's branch, else the Parent Branch. */
+const expectedBase = (def) => (def.dependsOn.length === 1 ? taskBranch({ slug, taskId: def.dependsOn[0] }) : parentBranch);
 
 async function ask(text) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -144,20 +161,19 @@ try {
   gitCloneAndShape();
   const config = configFor(stateDir);
   const repoGit = createGit(clone, envWithoutToken(), envWithToken(config));
-  // Old shaped specs in the sandbox's history are not ours: mark them handled so the poll starts only the throwaway Task.
+  // Old shaped specs in the sandbox's history are not ours: mark them handled so the poll starts only the throwaway Tasks.
   const handoffs = {};
   for (const { commit, path } of findShapedCommits(repoGit).filter((f) => f.path !== `docs/shaped/${slug}.md`)) handoffs[`${commit}:${path}`] = { rejected: 'before the integration check', reported: true, path };
   saveState(stateDir, { handoffs, tasks: {} });
   const shapedCommit = git('rev-parse', 'HEAD~1');
 
-  // 1. Herdr: workspace from a specific commit, with its status label.
+  // 1. Herdr: the root Task's workspace from a specific commit, with its status label; the stacked Tasks wait.
   await poll(config, log);
-  let state = loadState(stateDir);
-  let task = state.tasks[key];
-  await check('Herdr opens the Task workspace from a specific commit and shows its status label', async () => {
-    ensure(task, 'the poll did not start the Task (see the log lines above)');
+  let tasks = tasksNow();
+  await check('Herdr opens the root Task workspace from a specific commit and shows its status label', async () => {
+    const task = tasks.a;
+    ensure(task, 'the poll did not start Task a (see the log lines above)');
     ensure(task.workspaceId, 'Herdr gave no workspace: the plugin fell back to a plain git worktree');
-    made.workspaceId = task.workspaceId;
     ensure(task.base === shapedCommit, `the Task base is ${task.base?.slice(0, 8)}, not the shaped commit ${shapedCommit.slice(0, 8)}`);
     const tip = git('rev-parse', parentBranch);
     ensure(tip !== shapedCommit, 'internal: the Parent Branch did not move past the shaped commit');
@@ -168,26 +184,44 @@ try {
     ensure(/\[(EXECUTING|REVIEWING)\]/.test(label), `the workspace label "${label}" shows no status`);
     return `workspace ${task.workspaceId} "${label}", branch ${task.branch} at ${shapedCommit.slice(0, 8)} while ${parentBranch} is at ${tip.slice(0, 8)}`;
   });
+  await check('Herdr shows each Task with dependencies as WAITING until they pass review', () => {
+    const labels = [];
+    for (const { id } of CHECK_TASKS.filter((d) => d.dependsOn.length > 0)) {
+      const task = tasks[id];
+      ensure(task?.phase === 'waiting', `Task ${id} is ${task?.phase ?? 'not recorded'}, not waiting`);
+      ensure(task.workspaceId, `Herdr gave Task ${id} no waiting workspace`);
+      const label = JSON.parse(run(base.herdrBin, ['workspace', 'get', task.workspaceId], { env: ownEnv })).result.workspace?.label ?? '';
+      ensure(/\[WAITING\]/.test(label), `Task ${id}'s workspace label "${label}" does not show WAITING`);
+      labels.push(`"${label}"`);
+    }
+    return labels.join(', ');
+  });
 
-  // Drive the real Implementer and Reviewer until the Task is published or blocked.
+  // Drive the real Implementers and Reviewers until every Task is published, or nothing more happens without a human.
   const deadline = Date.now() + args.timeoutMinutes * 60_000;
-  while (task && !['published', 'blocking', 'blocked'].includes(task.phase) && Date.now() < deadline) {
+  const phases = () => Object.fromEntries(CHECK_TASKS.map(({ id }) => [id, tasks[id]?.phase]));
+  while (!graphSettled(CHECK_TASKS, phases()) && Date.now() < deadline) {
     await sleep(20_000);
     await poll(config, log);
-    state = loadState(stateDir);
-    task = state.tasks[key];
+    tasks = tasksNow();
   }
+  const allPublished = CHECK_TASKS.every(({ id }) => tasks[id]?.phase === 'published');
+  if (allPublished && !handoffNow()?.parentPr) await poll(config, log); // the Parent PR opens in the poll after a failed attempt
   const steps = caoCalls.filter((c) => c.method === 'POST' && c.url.endsWith('/terminals/run-step') && c.body);
   const reviewSteps = steps.filter((c) => c.body.prompt.includes('# Review loop'));
   const implSteps = steps.filter((c) => !c.body.prompt.includes('# Review loop'));
   const cao = createCao(config);
   const rawResult = async (jobId) => tryJson(await (await fetch(`${cfg.caoUrl}/handoff-results/${jobId}`)).text());
+  const stuck = (task) => `phase ${task?.phase ?? 'none'}${task?.blocked ? ` (${task.blocked.kind})` : ''}${Date.now() >= deadline ? ' after the timeout' : ''}`;
 
-  // 2. CAO: run-step ran the harness in the worktree; handoff-results returns its reply by job ID.
-  await check('CAO run-step runs the harness in the Task worktree and handoff-results returns its reply', async () => {
-    ensure(implSteps.length > 0, 'no Implementer step reached CAO');
-    const step = implSteps.at(-1);
-    ensure(step.body.working_directory === task.path, `the step ran in ${step.body.working_directory}, not the worktree ${task.path}`);
+  // 2. CAO: every step ran the harness in its Task's worktree; handoff-results returns a reply by job ID.
+  await check('CAO run-step runs the harness in each Task worktree and handoff-results returns its reply', async () => {
+    const task = tasks.a;
+    const worktrees = new Set(CHECK_TASKS.map(({ id }) => tasks[id]?.path).filter(Boolean));
+    const stray = steps.find((s) => !worktrees.has(s.body.working_directory));
+    ensure(!stray, `a step ran in ${stray?.body.working_directory}, not a Task worktree`);
+    const step = implSteps.findLast((s) => s.body.working_directory === task?.path);
+    ensure(step, 'no Implementer step for Task a reached CAO');
     const real = await rawResult(step.body.job_id);
     save('CAO handoff-results (Implementer)', real, 'CAO handoff-results');
     if (step.response && step.status === 200) save('CAO run-step (Implementer)', step.response, 'CAO run-step');
@@ -209,34 +243,62 @@ try {
     ensure(r.status === 'completed', `the Reviewer step reads as ${r.status}${r.error ? `: ${r.error}` : ''}`);
     const verdict = parseVerdict(r.lastMessage);
     ensure(verdict, 'no well-formed verdict block in the Reviewer reply (the plugin would count it as defects)');
-    const handoff = Object.values(loadState(stateDir).handoffs).find((h) => h.slug === slug);
-    const current = verdict.spec_revision === handoff?.specRevision;
+    const current = verdict.spec_revision === handoffNow()?.specRevision;
     return `verdict "${verdict.verdict}" for commit ${verdict.commit.slice(0, 8)}; spec revision ${current ? 'matches' : 'does NOT match'}`;
   });
 
-  const published = task?.phase === 'published';
-  // 4. A pass opens a task PR in the sandbox with ready_to_merge.
-  await check('A pass pushes the Task branch and opens a task PR in the sandbox with ready_to_merge', async () => {
-    ensure(published, `the Task did not reach a pass: phase ${task?.phase ?? 'none'}${task?.blocked ? ` (${task.blocked.kind})` : ''}${Date.now() >= deadline ? ' after the timeout' : ''}`);
-    const remote = git('ls-remote', '--heads', 'origin', task.branch);
-    ensure(remote !== '', `${task.branch} is not on origin`);
-    const raw = JSON.parse(gh(['pr', 'list', '--head', task.branch, '--state', 'open', '--json', 'number,url,baseRefName,headRefName,isDraft,labels']));
-    save('gh pr list', raw, 'gh pr list');
-    ensure(raw.length === 1, `${raw.length} open PRs for ${task.branch}`);
-    const [pr] = raw;
-    made.prs.push(pr.url);
-    ensure(pr.baseRefName === parentBranch, `the PR targets ${pr.baseRefName}, not ${parentBranch}`);
-    ensure(pr.labels.some((l) => l.name === READY_LABEL), `the PR lacks the ${READY_LABEL} label`);
-    return `${pr.url} into ${pr.baseRefName}, labelled ${READY_LABEL}`;
+  // 4. Every pass pushes the reviewed commit to the sandbox and opens a task PR, targeted by the graph, with ready_to_merge.
+  for (const def of CHECK_TASKS) {
+    await check(`Task ${def.id}: a pass pushes its reviewed commit and opens a task PR into ${expectedBase(def)} with ready_to_merge`, () => {
+      const task = tasks[def.id];
+      ensure(task?.phase === 'published', `Task ${def.id} did not reach a pass: ${stuck(task)}`);
+      const remote = git('ls-remote', '--heads', 'origin', task.branch).split('\t')[0];
+      ensure(remote === task.reviewedCommit, remote ? `origin has ${task.branch} at ${remote.slice(0, 8)}, not the reviewed ${task.reviewedCommit.slice(0, 8)}` : `${task.branch} is not on origin`);
+      const raw = JSON.parse(gh(['pr', 'list', '--head', task.branch, '--state', 'open', '--json', 'number,url,baseRefName,headRefName,isDraft,labels']));
+      save(`gh pr list (${def.id})`, raw, def.id === 'a' ? 'gh pr list' : undefined);
+      ensure(raw.length === 1, `${raw.length} open PRs for ${task.branch}`);
+      const [pr] = raw;
+      ensure(pr.baseRefName === expectedBase(def), `the PR targets ${pr.baseRefName}, not ${expectedBase(def)}`);
+      ensure(pr.labels.some((l) => l.name === READY_LABEL), `the PR lacks the ${READY_LABEL} label`);
+      if (def.dependsOn.length > 1) {
+        const { body } = JSON.parse(gh(['pr', 'view', pr.url, '--json', 'body']));
+        const unlisted = def.dependsOn.filter((id) => !tasks[id]?.prUrl || !body.includes(tasks[id].prUrl));
+        ensure(body.startsWith('Merge after:') && unlisted.length === 0, `the PR body does not say to merge ${unlisted.join(', ') || def.dependsOn.join(', ')} first`);
+      }
+      return `${pr.url} into ${pr.baseRefName}, labelled ${READY_LABEL}`;
+    });
+  }
+
+  // 5. The stack: b and c start on a's reviewed head; d's base merges b's and c's reviewed heads.
+  await check("Stacked Tasks start on their dependencies' reviewed heads, and d's base holds both b's and c's", () => {
+    const { a, b, c, d } = tasks;
+    ensure(a?.reviewedCommit, `Task a has no reviewed head: ${stuck(a)}`);
+    for (const t of [b, c]) ensure(t?.base === a.reviewedCommit, `Task ${t?.taskId ?? '?'} started at ${t?.base?.slice(0, 8) ?? 'nothing'}, not a's reviewed head ${a.reviewedCommit.slice(0, 8)}`);
+    ensure(d?.base, `Task d did not start: ${stuck(d)}`);
+    for (const t of [b, c]) ensure(t.reviewedCommit && isAncestor(t.reviewedCommit, d.base), `d's base ${d.base.slice(0, 8)} lacks ${t.taskId}'s reviewed head`);
+    return `b and c at ${a.reviewedCommit.slice(0, 8)}; d at ${d.base.slice(0, 8)}, holding b ${b.reviewedCommit.slice(0, 8)} and c ${c.reviewedCommit.slice(0, 8)}`;
   });
 
-  // 5. A forced escalate posts one Inbox message; a re-run does not post twice; a picked-but-unsent answer triggers nothing.
-  const commit = task && ['published', 'blocked', 'blocking'].includes(task.phase) ? git('rev-parse', task.branch) : null;
-  if (!commit) {
-    for (const name of ['A forced escalate posts one Inbox message', 'A re-run does not post the Blocked Run twice', 'A picked-but-unsent answer triggers nothing', 'A sent answer reads as sent']) report.skip(name, 'the Task did not reach review');
-  } else await inboxChecks(config, task, commit);
+  // 6. Once every Task passed review, the Parent Branch reaches origin and the draft Parent PR opens. Nobody merges, so it stays a draft.
+  await check('Once every Task passed review, the Parent Branch is pushed and a draft Parent PR opens into the default branch', () => {
+    ensure(allPublished, `not every Task passed review: ${CHECK_TASKS.map(({ id }) => `${id} ${tasks[id]?.phase ?? 'none'}`).join(', ')}`);
+    const parentPr = handoffNow()?.parentPr;
+    ensure(parentPr?.url, 'no Parent PR was recorded (see the log lines above)');
+    ensure(git('ls-remote', '--heads', 'origin', parentBranch) !== '', `${parentBranch} is not on origin`);
+    const pr = JSON.parse(gh(['pr', 'view', parentPr.url, '--json', 'number,url,state,isDraft,baseRefName,headRefName']));
+    save('gh pr view (Parent PR)', pr);
+    ensure(pr.state === 'OPEN' && pr.isDraft, `the Parent PR is ${pr.state}${pr.isDraft ? ' (draft)' : ', not a draft'}`);
+    ensure(pr.headRefName === parentBranch && pr.baseRefName === facts.defaultBranch, `the Parent PR goes from ${pr.headRefName} into ${pr.baseRefName}, not ${parentBranch} into ${facts.defaultBranch}`);
+    return `${pr.url}: draft, ${parentBranch} into ${facts.defaultBranch}`;
+  });
 
-  // 6. The default branch's active rules, read with the operator's own gh login. Never a merge.
+  // 7. A forced escalate posts one Inbox message; a re-run does not post twice; a picked-but-unsent answer triggers nothing.
+  const commit = tasks.a && ['published', 'blocked', 'blocking'].includes(tasks.a.phase) ? git('rev-parse', tasks.a.branch) : null;
+  if (!commit) {
+    for (const name of ['A forced escalate posts one Inbox message', 'A re-run does not post the Blocked Run twice', 'A picked-but-unsent answer triggers nothing', 'A sent answer reads as sent']) report.skip(name, 'Task a did not reach review');
+  } else await inboxChecks(tasks.a, commit);
+
+  // 8. The default branch's active rules, read with the operator's own gh login. Never a merge.
   await check("The sandbox's default branch requires a pull request, one approval, last-push approval and has no bypass actors", () => {
     const branch = facts.defaultBranch;
     const rules = JSON.parse(run('gh', ['api', `repos/${cfg.sandboxRepo}/rules/branches/${encodeURIComponent(branch)}`], { env: ownEnv }));
@@ -276,12 +338,9 @@ function gitCloneAndShape() {
   git('config', 'user.name', facts.botLogin);
   git('config', 'user.email', `${facts.botLogin}@users.noreply.github.com`);
   git('checkout', '-q', '-b', parentBranch, facts.defaultBranch);
-  cpSync(join(repoRoot, '.ginflow'), join(clone, '.ginflow'), { recursive: true });
+  cpSync(join(repoRoot, '.ginflow'), join(clone, '.ginflow'), { recursive: true, filter: (src) => basename(src) !== basename(PROJECT_FILE) }); // never the operator's untracked credentials: `git add -A` follows
   mkdirSync(join(clone, 'docs/shaped'), { recursive: true });
-  writeFileSync(
-    join(clone, `docs/shaped/${slug}.md`),
-    `---\nslug: ${slug}\nstatus: shaped\nfollowup_count: 0\ntasks:\n  - id: ${taskId}\n    title: Add the integration check file\n    acceptance: [AC-1]\n---\n\n# Spec: integration check\n\n## Acceptance criteria\n\n- **AC-1**: The file INTEGRATION_CHECK.md exists at the repository root and contains the line "ginflow integration check". Commit it.\n`,
-  );
+  writeFileSync(join(clone, `docs/shaped/${slug}.md`), checkSpecText(slug));
   git('add', '-A');
   git('commit', '-q', '-m', `Shape: ${slug}`);
   // The Parent Branch moves on after the handoff, so a workspace made "from a specific commit" is distinguishable from one made from its tip.
@@ -290,12 +349,15 @@ function gitCloneAndShape() {
   git('commit', '-q', '-m', 'Parent Branch moves on');
 }
 
-async function inboxChecks(config, task, commit) {
-  const handoff = Object.values(loadState(stateDir).handoffs).find((h) => h.slug === slug);
+async function inboxChecks(task, commit) {
+  const handoff = handoffNow();
   const forcedConfig = configFor(stateDirForced);
-  const forcedTask = { ...task, taskId: 't1-forced', workspaceId: null, phase: 'review', step: null, loop: 1, reportedState: undefined };
-  // A copy of the Task state in its own state dir: the forced Blocked Run never touches the real one.
-  saveState(stateDirForced, { handoffs: loadState(stateDir).handoffs, tasks: { [key]: { ...task, workspaceId: null, phase: 'blocked' }, [forcedKey]: forcedTask } }); // the real Task's copy is inert: a poll here must not touch it
+  const forcedTask = { ...task, taskId: FORCED_ID, workspaceId: null, phase: 'review', step: null, loop: 1, reportedState: undefined };
+  // Copies of the Task states in their own state dir: the forced Blocked Run never touches the real ones. Every real Task's copy is inert
+  // (blocked, no workspace), so a poll here starts, publishes and shows nothing for them.
+  const real = loadState(stateDir);
+  const inert = Object.fromEntries(Object.entries(real.tasks).map(([k, t]) => [k, { ...t, workspaceId: null, phase: 'blocked' }]));
+  saveState(stateDirForced, { handoffs: real.handoffs, tasks: { ...inert, [forcedKey]: forcedTask } });
   const open = () => {
     const ctx = createContext(forcedConfig, log);
     const rawSends = [];
@@ -321,7 +383,7 @@ async function inboxChecks(config, task, commit) {
   const forcedState = ctx.state.tasks[forcedKey];
   const verdict = { verdict: 'escalate', commit, spec_revision: handoff.specRevision, defects: [], decision_boundaries: [{ question: 'Forced by the integration check: which option should the Task take?', choices: ['Option A', 'Option B'] }] };
   const decision = decide(verdict, { commit, specRevision: handoff.specRevision, loop: 1, maxLoops: workflowLoops() });
-  recordBlock(ctx, forcedState, { ...decision, maxLoops: workflowLoops() }, { commit, specRevision: handoff.specRevision, title: 'Add the integration check file' });
+  recordBlock(ctx, forcedState, { ...decision, maxLoops: workflowLoops() }, { commit, specRevision: handoff.specRevision, title: CHECK_TASKS[0].title });
   const pending = structuredClone(forcedState.pendingBlock);
   let threadId = null;
   let firstMessage = null;
@@ -337,7 +399,7 @@ async function inboxChecks(config, task, commit) {
     const thread = threadReply(threadId);
     save('Inbox read_thread', thread);
     ensure(agentMessages(thread) === 1, `the thread holds ${agentMessages(thread)} messages from the plugin, not 1`);
-    return `thread ${threadId} "${threadName({ slug, taskId: 't1-forced' })}", message ${firstMessage}${first.rawSends[0].url ? `, ${first.rawSends[0].url}` : ''}`;
+    return `thread ${threadId} "${threadName({ slug, taskId: FORCED_ID })}", message ${firstMessage}${first.rawSends[0].url ? `, ${first.rawSends[0].url}` : ''}`;
   });
 
   await check('A re-run does not post the Blocked Run twice', () => {
@@ -398,9 +460,24 @@ function snapshot(taskKeyName, threadId) {
   };
 }
 
+/** The throwaway run's open PRs on the sandbox: the task PRs from the bottom of the stack up (d before a), then the Parent PR. */
+function openPrs() {
+  const rank = (head) => (head === parentBranch ? -1 : CHECK_TASKS.findIndex(({ id }) => taskBranch({ slug, taskId: id }) === head));
+  return JSON.parse(gh(['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'url,headRefName']))
+    .filter((pr) => pr.headRefName === parentBranch || pr.headRefName.startsWith(`feat/${slug}/`))
+    .sort((x, y) => rank(y.headRefName) - rank(x.headRefName));
+}
+
+/** Every Herdr workspace the run's polls left open: the Tasks' (worktree or waiting) and the Parent PR's. */
+function openWorkspaces() {
+  const state = loadState(stateDir);
+  return [...Object.values(state.tasks).map((t) => t.workspaceId), ...Object.values(state.handoffs).flatMap((h) => [h.workspaceId, h.parentPr?.workspaceId])].filter(Boolean);
+}
+
 async function cleanup() {
   if (args.keep) {
-    console.log(`\n--keep: left in place: ${clone} (branches ${parentBranch}, feat/${slug}/*), Herdr workspace ${made.workspaceId ?? 'none'}, Inbox threads of messages ${[...made.messages].join(', ') || 'none'}, PRs ${made.prs.join(', ') || 'none'}.`);
+    const prs = existsSync(clone) ? openPrs().map((pr) => pr.url) : [];
+    console.log(`\n--keep: left in place: ${clone} (branches ${parentBranch}, feat/${slug}/*), Herdr workspaces ${openWorkspaces().join(', ') || 'none'}, Inbox threads of messages ${[...made.messages].join(', ') || 'none'}, PRs ${prs.join(', ') || 'none'}.`);
     return;
   }
   const step = (name, fn) => {
@@ -411,8 +488,12 @@ async function cleanup() {
     }
   };
   if (!existsSync(clone)) return void rmSync(work, { recursive: true, force: true });
-  for (const url of made.prs) step(`close ${url}`, () => gh(['pr', 'close', url, '--delete-branch']));
-  if (made.workspaceId) step(`close Herdr workspace ${made.workspaceId}`, () => run(base.herdrBin, ['workspace', 'close', made.workspaceId], { env: ownEnv }));
+  // A task PR closed with its branch deleted closes the PRs stacked on it: close from the bottom of the stack up. The Parent Branch, the
+  // base of the Parent PR and of d's PR, is deleted last, with the other throwaway branches.
+  let prs = [];
+  step('list the throwaway PRs', () => (prs = openPrs()));
+  for (const { url, headRefName } of prs) step(`close ${url}`, () => gh(['pr', 'close', url, ...(headRefName === parentBranch ? [] : ['--delete-branch'])]));
+  for (const workspaceId of openWorkspaces()) step(`close Herdr workspace ${workspaceId}`, () => run(base.herdrBin, ['workspace', 'close', workspaceId], { env: ownEnv }));
   step('remove worktrees and local branches', () => {
     for (const line of git('worktree', 'list', '--porcelain').split('\n')) if (line.startsWith('worktree ') && line.slice(9) !== clone) git('worktree', 'remove', '--force', line.slice(9));
     for (const branch of git('for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n')) {

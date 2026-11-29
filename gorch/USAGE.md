@@ -1,0 +1,198 @@
+# Using the gorch plugin
+
+The gorch plugin turns a Shaped Spec into stacked, reviewed task PRs. It runs on the operator's machine, inside Herdr, together with the CAO server and the agents CAO starts. Only the Plannotator Inbox runs on a VPS. The plugin never merges anything: humans merge every PR on GitHub.
+
+## Who runs what
+
+| Piece | Runs where | Started by | Role |
+| --- | --- | --- | --- |
+| Herdr + gorch plugin | operator machine | operator | runs one Poll every `pollIntervalSeconds` (default 90) and coordinates everything |
+| CAO server (`cao-server`) | operator machine, default `http://localhost:9889` | operator | runs agents |
+| Implementer / Reviewer / Scribe agents | operator machine, inside the Task's worktree | CAO, on the plugin's request | edit and commit; the Reviewer returns a Review Verdict |
+| Plannotator Inbox | VPS | a human, once (`plannotator inbox`) | holds Blocked Runs; Decision Makers answer there |
+| GitHub | – | – | receives reviewed work only; humans merge |
+
+```mermaid
+flowchart LR
+  you[Operator] -->|"commit status: shaped"| repo[(Git repo)]
+  you -->|"poller pane / actions"| herdr[Herdr]
+  herdr -->|"node bin/watcher.js loop"| plugin[gorch plugin]
+  plugin -->|"branches + worktrees"| repo
+  plugin -->|"POST /terminals/run-step<br/>GET /handoff-results/{job_id}"| cao["CAO server"]
+  cao -->|"agent in worktree"| agent["Implementer / Reviewer / Scribe"]
+  agent -->|"edit + commit"| repo
+  plugin -->|"Blocked Runs, answers"| inbox[Plannotator Inbox on VPS]
+  plugin -->|"push, PRs (bot token)"| gh[GitHub]
+```
+
+## Where CAO fits
+
+- One agent run is one CAO step: `POST {GINFLOW_CAO_URL}/terminals/run-step` with a plugin-generated `job_id`, the `agent`, the `provider`, the `prompt`, `working_directory` set to the Task's worktree and `timeout` set to `step_timeout_seconds`.
+- The plugin stops waiting after `submitGraceMs` (default 5000, env `GINFLOW_SUBMIT_GRACE_MS`) and collects the result on later Polls from `GET /handoff-results/{job_id}`. A running step is never started twice; a failed one is retried on a later Poll.
+- Roles map to CAO agent profiles in the target repository's `.ginflow/workflow.yaml`: `roles.implementer`, `roles.reviewer` and `roles.scribe`, each with an `agent` and a `provider`. This repository uses `ginflow-implementer`, `ginflow-reviewer` and `ginflow-scribe`, provider `claude_code`, with `max_review_loops: 3` and `step_timeout_seconds: 3600`. Those agent profiles must exist in CAO. How to install agent profiles is CAO's own documentation.
+- The plugin never uses CAO's `assign` or `use_worktree`, and never sends environment variables or the GitHub token to CAO.
+
+## Prerequisites
+
+- Node 20+.
+- Herdr 0.8.0 or later, running (`herdr status server` says running).
+- `cao-server` reachable at `GINFLOW_CAO_URL`.
+- The Plannotator Inbox turned on (`plannotator inbox`), and an Inbox command that reaches it.
+- `gh` installed.
+- A GitHub bot with write access to the target repository: a bot account's token, or a GitHub App installed on the repository (Contents, Pull requests and Issues write) with its private key in a file. The plugin finds the installation from `origin`, mints a one-hour installation token scoped to the repository, and renews it as needed.
+- The target repository contains `.ginflow/`: `workflow.yaml`, the `implement`, `review` and `scribe` prompts, and the templates.
+
+## Setup
+
+1. Configure the plugin. Highest first: the project file `<repo>/.ginflow/.env.local`, the environment, `$HERDR_PLUGIN_CONFIG_DIR/config.json`, the defaults. The project file is the operator's, per repository, and must stay untracked: add `.ginflow/.env.local` to `.gitignore` and `chmod 600` it; the plugin warns when it holds credentials and is readable by others or not ignored by git.
+
+   | Env var | `config.json` key | Default | Meaning |
+   | --- | --- | --- | --- |
+   | `GINFLOW_REPO` | `repo` | current directory | target repository |
+   | `GINFLOW_CAO_URL` | `caoUrl` | `http://localhost:9889` | CAO server |
+   | `GINFLOW_INBOX_COMMAND` | `inboxCommand` | `plannotator` | command reaching the Inbox (e.g. an ssh wrapper to the VPS) |
+   | `GINFLOW_GITHUB_TOKEN` | `githubToken` | – (falls back to `GH_TOKEN` / `GITHUB_TOKEN`) | bot token, given only to `gh` and `git push` |
+   | `GINFLOW_GITHUB_APP_ID` | `githubAppId` | – | GitHub App bot: the App's ID. Use with the key path, instead of a token (both is an error) |
+   | `GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH` | `githubAppPrivateKeyPath` | – | path to the App's private key (PEM). Only a path: the key itself is never put in env or config |
+   | `GINFLOW_POLL_INTERVAL` | `pollIntervalSeconds` | `90` | seconds between Polls in loop mode |
+   | `GINFLOW_DEFAULT_BRANCH` | `defaultBranch` | `main` | Parent PR base |
+   | `GINFLOW_SUBMIT_GRACE_MS` | `submitGraceMs` | `5000` | how long a CAO submit waits |
+   | `HERDR_PLUGIN_STATE_DIR` | – | `<repo>/.git/ginflow` | `state.json`, `requests.jsonl`, poll lock |
+
+   ```json
+   {
+     "repo": "/path/to/target-repo",
+     "caoUrl": "http://localhost:9889",
+     "inboxCommand": "/usr/local/bin/plannotator-vps",
+     "githubToken": "<bot token>"
+   }
+   ```
+
+   The project file takes the same names as the environment variables (not `GINFLOW_REPO`; the file is found through it):
+
+   ```sh
+   # <repo>/.ginflow/.env.local
+   GINFLOW_GITHUB_APP_ID=123456
+   GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH=/Users/you/.config/ginflow/app.pem
+   GINFLOW_CAO_URL=http://localhost:9889
+   ```
+
+   A project file that sets any of `GINFLOW_GITHUB_TOKEN`, `GINFLOW_GITHUB_APP_ID`, `GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH` supplies the whole GitHub credential: it replaces the environment's and `config.json`'s, so a token and an App never mix across sources.
+
+2. Link the plugin: `herdr plugin link gorch`.
+
+3. Start polling, either way:
+   - open the long-lived poller pane: `herdr plugin pane open --plugin gorch --entrypoint poller`;
+   - or schedule `herdr plugin action invoke gorch.poll` from a launchd job or systemd timer.
+
+   Herdr startup hooks run once and exit, so they cannot poll.
+
+4. Optional keybindings, in Herdr's own `config.toml` (the examples from `herdr-plugin.toml`):
+
+   ```toml
+   [[keys.command]]
+   key = "prefix+g"
+   type = "plugin_action"
+   command = "gorch.attach"
+
+   [[keys.command]]
+   key = "prefix+b"
+   type = "plugin_action"
+   command = "gorch.block"
+
+   [[keys.command]]
+   key = "prefix+r"
+   type = "plugin_action"
+   command = "gorch.rerun"
+   ```
+
+5. Check readiness: run the [doctor](#doctor) check.
+
+## Running a spec
+
+1. On a dedicated branch (never `main`), copy `.ginflow/templates/shaped.md` to `docs/shaped/{slug}.md`. Fill in `slug`, the `tasks` (`id`, `title`, `acceptance`, optional `depends_on`) and the acceptance criteria (`**AC-n**`).
+2. Commit it with `status: shaped`. That commit is the handoff; the branch becomes the Parent Branch.
+3. On the next Poll each Task gets a branch `feat/{slug}/{task_id}`, a worktree `.worktrees/{slug}/{task_id}` and a Herdr workspace labelled `{slug}/{task_id} [STATE]`.
+4. Follow the Task's status in its workspace label:
+
+   | Status | Meaning |
+   | --- | --- |
+   | `WAITING` | a dependency has not passed review yet, or the Task is held |
+   | `EXECUTING` | the Implementer is running |
+   | `REVIEWING` | the Reviewer is running, the Task is being refreshed on its dependencies, or a Blocked Run is being posted |
+   | `READY_TO_MERGE` | the PR is open and labelled `ready_to_merge` |
+   | `NEED_DECISION` | a Blocked Run waits in the Inbox |
+   | `RECONCILING` | a Human Decision is being applied |
+
+   The workspaces of merged and abandoned Tasks close. The Parent PR shows in a workspace of its own, `{slug} [PARENT_PR_DRAFT]`, then `[PARENT_PR_READY]`.
+
+5. Merge the task PRs on GitHub yourself. A PR with several dependencies lists `Merge after:` URLs: merge those first. Then merge the Parent PR into `main`.
+6. A rejected spec shows a `{spec} [REJECTED]` workspace and a notification with the reason. Keeping `status: shaped` and fixing the file does not hand it off again: fix it, commit `status: draft`, then commit `status: shaped` again.
+
+## Answering a Blocked Run
+
+A Task shows `NEED_DECISION` and Herdr notifies. Answer in the Inbox thread `ginflow/{slug}/{task_id}`. Only _sent_ answers count, and the plugin acts once every question is answered.
+
+| Answer | What happens |
+| --- | --- |
+| `Narrow the spec` (or any answer to a Decision Boundary question) | the Scribe records the decision in the spec; the Task restarts at implementation |
+| `Fix it manually` | run `gorch.attach` and commit the fix in the worktree; the next Poll reviews it again |
+| `Abandon` | the worktree, workspace and unpublished branch are removed; Tasks directly stacked on it become Blocked Runs |
+
+When a dependency was abandoned, the Blocked Run offers:
+
+| Answer | What happens |
+| --- | --- |
+| `Abandon` | this Task is abandoned too |
+| `Drop dependency` | the Task is restacked on its remaining dependencies, or on the Parent Branch |
+| `Follow-up` | the Scribe drafts a Follow-up Spec (`status: draft`); the Task is abandoned and its branch kept |
+
+## Actions
+
+| Action | What it does |
+| --- | --- |
+| `gorch.poll` | runs one Poll now |
+| `gorch.attach` | opens a terminal in the focused Task's worktree |
+| `gorch.block` | published Task only: `ready_to_merge` off, a question in its Inbox thread, dependents held |
+| `gorch.rerun` | restarts the Task at implementation |
+
+`block` and `rerun` only queue a request; the next Poll applies it. `attach`, `block` and `rerun` take `slug/task_id` as an argument when not run from the Task's workspace.
+
+## Doctor
+
+The plugin has no `doctor` command. Its doctor is the integration check's prerequisite mode, which only checks: it starts nothing and creates nothing.
+
+```sh
+GINFLOW_SANDBOX_REPO=owner/sandbox-repo node gorch/bin/integration-check.js --prereqs-only
+```
+
+It reads the same configuration as the plugin, needs `GINFLOW_SANDBOX_REPO` (a throwaway GitHub repository, never one you care about), and reports every missing piece at once. On success it prints one `All prerequisites hold: ...` line and exits 0. Otherwise it prints `Prerequisites missing; nothing was started or created:` and one line per problem, and exits 2:
+
+| Line starts with | Checked | Fix |
+| --- | --- | --- |
+| `cao-server` | `GET {GINFLOW_CAO_URL}/health` gets any HTTP answer | start `cao-server`, or set `GINFLOW_CAO_URL` |
+| `herdr` | `herdr status server` says running | install and start Herdr |
+| `Inbox` | the Inbox command answers `read_thread` | turn the Inbox on with `plannotator inbox`; the check uses the local `plannotator`, so unset `GINFLOW_INBOX_COMMAND` unless it is a local command |
+| `bot token` | a bot identity is configured and `gh` can use it | set `GINFLOW_GITHUB_TOKEN`, or the GitHub App pair installed on the sandbox repository |
+| `bot login` | the token's account equals `GINFLOW_BOT_LOGIN` (only when set) | use the bot's token |
+| `gh login` | your own `gh` login works and is not the bot | `gh auth login` as yourself |
+| `sandbox repository` | `GINFLOW_SANDBOX_REPO` is `owner/name`, has a default branch, the bot has write | set it, push one commit, grant the bot write |
+
+A configuration error stops it before any check: a GitHub token and a GitHub App both set, only half of the App pair, or an unreadable `config.json`.
+
+Run it from your own terminal, not from an agent's shell: there the Inbox line reports `session_ambiguous` (the shell carries another agent's session), and the Inbox is not actually off.
+
+What the doctor does not check; do these by hand:
+
+- The target repository has `.ginflow/workflow.yaml`, `.ginflow/prompts/{implement,review,scribe}.md` and `.ginflow/templates/shaped.md`.
+- The agent profiles named in `.ginflow/workflow.yaml` exist in CAO.
+- The real Inbox: the check never touches the VPS, so test `GINFLOW_INBOX_COMMAND` yourself.
+- One real Poll: `node gorch/bin/watcher.js poll` runs one Poll with the plugin's configuration, logs timestamped lines and exits 0; a crash logs `poll failed:` with the stack and exits 1.
+
+Without `--prereqs-only` the integration check drives a throwaway one-Task spec through the real tools (real agents, model credits) and prints one PASS/FAIL line per check; see `node gorch/bin/integration-check.js --help`.
+
+## When something is wrong
+
+- `another poll is running; skipping`: a Poll holds the lock. Harmless.
+- An unreachable Inbox, Herdr or GitHub changes nothing; the next Poll retries.
+- A Task colliding with drift on the Parent Branch: see the Drift section of [README.md](README.md#modules-src).

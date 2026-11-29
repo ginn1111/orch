@@ -58,8 +58,9 @@ export const newJobId = () => randomUUID().replaceAll('-', '');
 export const describeStep = (role, r) => `${role} ${r.status}${r.error ? `: ${r.error}` : ''}`;
 
 /**
- * Advance one Task's current step for `role`. A step still running is never started twice; a failed step, or a job CAO no longer knows,
- * is started again (a failed one on the next poll). `task.step` is persisted before the POST, so a crash mid-submit never double-starts.
+ * Advance one Task's current step for `role`. A step still running is never started twice. A failed step, or a job CAO no longer
+ * knows (HTTP 404), is cleared and reported; a new step starts on the next poll, never in the same one.
+ * `task.step` is persisted before the POST, so a crash mid-submit never double-starts.
  */
 export async function advanceStep(ctx, task, role, buildRequest) {
   if (task.step?.role === role) {
@@ -67,7 +68,7 @@ export async function advanceStep(ctx, task, role, buildRequest) {
     if (r.status === 'running' || r.status === 'completed') return r;
     task.step = null;
     ctx.save();
-    if (r.status === 'error') return r;
+    return r;
   }
   const jobId = newJobId();
   task.step = { role, jobId };

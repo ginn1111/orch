@@ -1,14 +1,14 @@
 # Ginflow workflow config: roles -> CAO agent profiles, and review policy.
-# Policy only. Hosts, tokens and the Inbox command live in the plugin's own configuration.
+# Policy only. Hosts, tokens and the Inbox command live in the operator's configuration: the plugin's own, or the untracked .ginflow/.env.local.
 roles:
   implementer:
     agent: ginflow-implementer
-    provider: claude_code
+    provider: omp
   reviewer:
     agent: ginflow-reviewer
-    provider: claude_code
+    provider: omp
   scribe:
     agent: ginflow-scribe
-    provider: claude_code
+    provider: omp
 max_review_loops: 3
 step_timeout_seconds: 3600

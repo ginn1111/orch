@@ -2,7 +2,26 @@
 
 Turns a Shaped Spec into reviewed task PRs. Spec: `docs/specs/ginflow-light-orchestrator.md`. Zero runtime dependencies; Node 20+.
 
-Run: `herdr plugin link gorch`, then open the `poller` pane (long-lived), or schedule `herdr plugin action invoke gorch.poll` from a systemd timer or launchd job. Test: `node --test` from the repository root.
+## Prerequisites
+
+- Node 20+ (no npm dependencies).
+- Herdr 0.8.0 or later, running (`herdr status server` says running).
+- `cao-server` reachable (default `http://localhost:9889`), with the agent profiles named in `.ginflow/workflow.yaml` installed.
+- Plannotator Inbox turned on (`plannotator inbox`; on a VPS, reach it through `GINFLOW_INBOX_COMMAND`).
+- `gh` installed, and a GitHub bot with write access: a token (`GINFLOW_GITHUB_TOKEN`) or a GitHub App (`GINFLOW_GITHUB_APP_ID` and `GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH`).
+- The target repository contains `.ginflow/` (`workflow.yaml`, prompts, templates).
+
+## Usage
+
+1. Configure: `GINFLOW_REPO`, `GINFLOW_GITHUB_TOKEN`, and `GINFLOW_CAO_URL` / `GINFLOW_INBOX_COMMAND` if not the defaults (or the same keys in `$HERDR_PLUGIN_CONFIG_DIR/config.json`).
+2. Check: the doctor, `node gorch/bin/integration-check.js --prereqs-only` (also needs `GINFLOW_SANDBOX_REPO`); see [USAGE.md → Doctor](USAGE.md#doctor).
+3. Link and start polling: `herdr plugin link gorch`, then `herdr plugin pane open --plugin gorch --entrypoint poller` (or schedule `herdr plugin action invoke gorch.poll` from launchd / systemd).
+4. On a branch other than `main`, write `docs/shaped/{slug}.md` from `.ginflow/templates/shaped.md` and commit it with `status: shaped`.
+5. Watch each Task's Herdr workspace; answer `NEED_DECISION` in the Inbox; merge `READY_TO_MERGE` PRs on GitHub, then the Parent PR.
+
+Full operator guide: [USAGE.md](USAGE.md). Test: `node --test` from the repository root.
+
+## Behaviour notes
 
 Rejected specs: a shaped commit hands off once, and a rejection (malformed Task Graph, missing or unusable `slug`, shaped on the default branch) is recorded for that commit. Herdr shows the reason in a `{spec} [REJECTED]` workspace and a notification. Keeping `status: shaped` and fixing the file does not hand it off again: commit `status: draft`, then commit `status: shaped` again (the draft commit makes the later shaped commit a new handoff).
 
@@ -10,7 +29,7 @@ Keybindings: the manifest declares the `poller` pane and the `poll`, `attach`, `
 
 Patches in Inbox messages are `{base}...HEAD` whenever the Task has a base, capped at 200 000 characters (`cappedDiff`); a cut patch ends with a line saying it was truncated and which `git diff` to run for the rest.
 
-Configuration (environment, or `$HERDR_PLUGIN_CONFIG_DIR/config.json`): `GINFLOW_REPO`, `GINFLOW_CAO_URL`, `GINFLOW_INBOX_COMMAND`, `GINFLOW_GITHUB_TOKEN`, `GINFLOW_POLL_INTERVAL`, `GINFLOW_DEFAULT_BRANCH` (the Parent PR's base, default `main`). The token is passed only to `gh` and `git push`.
+Configuration (highest first: the untracked project file `<repo>/.ginflow/.env.local` with the same names as the variables, the environment, `$HERDR_PLUGIN_CONFIG_DIR/config.json`): `GINFLOW_REPO`, `GINFLOW_CAO_URL`, `GINFLOW_INBOX_COMMAND`, `GINFLOW_GITHUB_TOKEN` or `GINFLOW_GITHUB_APP_ID` + `GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH`, `GINFLOW_POLL_INTERVAL`, `GINFLOW_DEFAULT_BRANCH` (the Parent PR's base, default `main`). The token is passed only to `gh` and `git push`; with a GitHub App it is an installation token minted each Poll (`github-app.js`), and the key is read from its file only.
 
 ## Modules (`src/`)
 
@@ -35,6 +54,7 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | `publisher.js` | Publisher | push, task PR (`{ url, number }`), `ready_to_merge`; `syncParentBranch`, `findParentPR`, `openParentPR` (draft), `markParentPRReady`; `removeReadyLabel` |
 | `parent-pr.js` | Publisher (Parent PR) | `syncParentPr` opens one draft Parent PR into `GINFLOW_DEFAULT_BRANCH` (default `main`) once every Task that was not abandoned has passed review (open or merged PR), then marks it ready once origin's Parent Branch contains every such Task's `reviewedCommit`, or the `mergeCommit` of its PR merged at that head (squash, rebase); `PARENT_PR_DRAFT` / `PARENT_PR_READY` in a Herdr workspace of its own per spec (`{slug} [PARENT_PR_DRAFT]`) |
 | `herdr.js` | Herdr adapter | worktree workspace, `showState` (status token and label together), notification |
+| `github-app.js` | GitHub App bot | `appJwt` (signs with the private key), `installationToken` (cached, scoped to one repository), `withInstallationToken` (config with `githubToken` set, per Poll) |
 | `git.js` | Git adapter | `run`, `try`, `lines`, `isAncestor`, `cappedDiff` (the 200 000-character cap for prompts and Inbox patches), `show`, `patchIds`, `mergeTree` (conflicts as data), `commitTree` (same inputs, same commit), `push`/`fetch` with the bot's credentials |
 | `state.js` | State | JSON state file, poll lock |
 
@@ -57,4 +77,4 @@ Block and re-run: a request is a line in `requests.jsonl` in the state dir; a Ta
 
 ## Integration check (by hand, never CI)
 
-`node gorch/bin/integration-check.js --help`. It drives one throwaway one-Task spec through the real `cao-server`, a local Plannotator Inbox, Herdr and a sandbox GitHub repository (`GINFLOW_SANDBOX_REPO`, bot token in `GINFLOW_GITHUB_TOKEN`), prints one PASS/FAIL line per check, saves the real tools' responses (`DIFF` lines say which differ from the unit-test mocks in `testkit/`), and cleans up unless `--keep`. `--prereqs-only` checks prerequisites and stops. It never attempts a merge. Its pure parts (`src/integration-check.js`) are unit-tested; the script itself costs model credits and is never run by `node --test`.
+`node gorch/bin/integration-check.js --help`. It drives one throwaway four-Task diamond spec (`a`; `b` and `c` stacked on `a`; `d` on `b` and `c`) through the real `cao-server`, a local Plannotator Inbox, Herdr and a sandbox GitHub repository (`GINFLOW_SANDBOX_REPO`, bot token in `GINFLOW_GITHUB_TOKEN`). It pushes every Task branch to the sandbox, checks each task PR's target (`b`, `c` into `a`'s branch; `a`, `d` into the Parent Branch), the stacked bases, and the draft Parent PR. It prints one PASS/FAIL line per check, saves the real tools' responses (`DIFF` lines say which differ from the unit-test mocks in `testkit/`), and cleans up unless `--keep`. `--prereqs-only` checks prerequisites and stops. It never attempts a merge. Its pure parts (`src/integration-check.js`) are unit-tested; the script itself costs model credits and is never run by `node --test`.
