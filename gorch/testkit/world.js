@@ -60,7 +60,7 @@ export async function createWorld() {
     writeFileSync(path, `#!/bin/sh\nexec node ${join(here, 'fakes', `${tool}.js`)} "$@"\n`);
     chmodSync(path, 0o755);
   }
-  const cao = await startFakeCao();
+  const cao = await startFakeCao(dirs.fake);
 
   const readFake = (name, fallback) => {
     try {
