@@ -1,4 +1,5 @@
 // Verdict handler: the Review Verdict block, and what the plugin does with it: publish, loop back to the Implementer, or a Blocked Run.
+import { BLOCKED_KINDS } from './blocked-run.js';
 
 export const VERDICT_OPEN = '<<<GINFLOW_VERDICT';
 export const VERDICT_CLOSE = 'GINFLOW_VERDICT>>>';
@@ -41,20 +42,20 @@ const asQuestion = (item) => ({ prompt: asText(item), choices: Array.isArray(ite
  * - `{ action: 'publish' }`: a `pass` that judged exactly this commit and spec revision;
  * - `{ action: 'loop_back', defects }`: `defects`, a reply with no parseable block, or a verdict for another commit or spec revision;
  *   `defects` on the last allowed review is `loops_exhausted` instead;
- * - `{ action: 'block', kind: 'escalate' | 'loops_exhausted', findings, questions }`: a Blocked Run.
+ * - `{ action: 'block', kind: BLOCKED_KINDS.escalate | 'loops_exhausted', findings, questions }`: a Blocked Run.
  */
 export function decide(verdict, { commit, specRevision, loop, maxLoops }) {
   const current = verdict && verdict.commit === commit && verdict.spec_revision === specRevision;
   if (current && verdict.verdict === 'pass') return { action: 'publish' };
   if (current && verdict.verdict === 'escalate') {
-    return { action: 'block', kind: 'escalate', findings: asList(verdict.defects), questions: (verdict.decision_boundaries ?? []).map(asQuestion) };
+    return { action: 'block', kind: BLOCKED_KINDS.escalate, findings: asList(verdict.defects), questions: (verdict.decision_boundaries ?? []).map(asQuestion) };
   }
   let defects;
   if (!verdict) defects = ['The Reviewer replied with no parseable Review Verdict.'];
   else if (!current) defects = ['The Reviewer judged another commit or spec revision than the current one.'];
   else defects = asList(verdict.defects);
-  if (current && verdict.verdict === 'loops_exhausted') return { action: 'block', kind: 'loops_exhausted', findings: defects, questions: [] };
+  if (current && verdict.verdict === 'loops_exhausted') return { action: 'block', kind: BLOCKED_KINDS.loopsExhausted, findings: defects, questions: [] };
   if (defects.length === 0) defects = ['The Reviewer reported defects without listing any.'];
-  if (loop >= maxLoops) return { action: 'block', kind: 'loops_exhausted', findings: defects, questions: [] };
+  if (loop >= maxLoops) return { action: 'block', kind: BLOCKED_KINDS.loopsExhausted, findings: defects, questions: [] };
   return { action: 'loop_back', defects };
 }

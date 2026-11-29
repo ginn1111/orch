@@ -4,6 +4,12 @@ Turns a Shaped Spec into reviewed task PRs. Spec: `docs/specs/ginflow-light-orch
 
 Run: `herdr plugin link gorch`, then open the `poller` pane (long-lived), or schedule `herdr plugin action invoke gorch.poll` from a systemd timer or launchd job. Test: `node --test` from the repository root.
 
+Rejected specs: a shaped commit hands off once, and a rejection (malformed Task Graph, missing or unusable `slug`, shaped on the default branch) is recorded for that commit. Herdr shows the reason in a `{spec} [REJECTED]` workspace and a notification. Keeping `status: shaped` and fixing the file does not hand it off again: commit `status: draft`, then commit `status: shaped` again (the draft commit makes the later shaped commit a new handoff).
+
+Keybindings: the manifest declares the `poller` pane and the `poll`, `attach`, `block` and `rerun` actions. It declares no keybindings: nothing in this repository or the installed `herdr` documents a manifest keybinding table, and the only keybinding form seen is the operator's own `[[keys.command]]` entry in Herdr's `config.toml` (`type = "plugin_action"`). The examples in `herdr-plugin.toml` therefore stay comments for the operator to copy; a guessed manifest schema could break loading the plugin.
+
+Patches in Inbox messages are `{base}...HEAD` whenever the Task has a base, capped at 200 000 characters (`cappedDiff`); a cut patch ends with a line saying it was truncated and which `git diff` to run for the rest.
+
 Configuration (environment, or `$HERDR_PLUGIN_CONFIG_DIR/config.json`): `GINFLOW_REPO`, `GINFLOW_CAO_URL`, `GINFLOW_INBOX_COMMAND`, `GINFLOW_GITHUB_TOKEN`, `GINFLOW_POLL_INTERVAL`, `GINFLOW_DEFAULT_BRANCH` (the Parent PR's base, default `main`). The token is passed only to `gh` and `git push`.
 
 ## Modules (`src/`)
@@ -22,7 +28,7 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | `prompts.js` | CAO launcher (requests) | the Implementer's, Reviewer's (diff from the Task's base, Parent Branch drift) and Scribe's CAO requests |
 | `verdict.js` | Verdict handler | verdict block, `pass` publishes; `decide`: publish, loop back (`max_review_loops`, then `loops_exhausted`), Blocked Run |
 | `inbox.js` | Inbox bridge | `createInbox` → `call(action, payload)` through the Inbox command, `postBlockedRun` (thread `ginflow/{slug}/{task_id}`, idempotency key, patch in the body, returns the cursor); `InboxUnreachable`/`InboxRefused` (exit 1 or 2); `read_thread`, `resolve_message` |
-| `blocked-run.js` | Blocked Run | what a Blocked Run asks (summary per kind, patch unless `patch: false`) and `sendBlockedRun`; `dependencyConflictBlock` and `blockWithoutPatch` (`dependency_conflict`, `scribe_failed`) |
+| `blocked-run.js` | Blocked Run | what a Blocked Run asks (`BLOCKED_KINDS`, summary per kind, patch `{base}...HEAD` unless `patch: false` (`scribe_failed`) or the Task has no base) and `sendBlockedRun`; `dependencyConflictBlock` and `blockWithoutPatch` |
 | `decisions.js` | Inbox bridge (reading) | reads the thread from `task.blocked.cursor` (`after`, plus the Blocked Run message by `message_id`); a Blocked Run answered in the Inbox is applied once: Scribe (`reconciling`, commit checked, `scribe_failed` after 3 rejected commits), fix manually (`manual`), abandon (`abandoning` → `abandoned`); each Task directly stacked on an abandoned Task becomes a `dependency_abandoned` Blocked Run (`blockDependents` in `stacker.js`) with the choices Abandon, Drop dependency (`task.droppedDeps`; restack on the remaining dependencies or the Parent Branch) and Follow-up (Scribe drafts the Follow-up Spec, then the Task is abandoned, branch kept) |
 | `attach.js` | Manual overrides | the `attach` action opens a terminal tab in the focused Task's worktree |
 | `change.js` | Manual overrides | the `block` and `rerun` actions (`bin/block.js`, `bin/rerun.js`) append a request that the next poll applies (`change_requested` Blocked Run, or a re-run) |

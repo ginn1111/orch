@@ -63,6 +63,9 @@ function handOff(ctx) {
   }
 }
 
+/** What a rejected spec's author does: a shaped commit hands off once, so the fix is a new shaping, `draft` then `shaped` again. */
+const REJECTION_REMEDY = 'Fix the spec, commit it with `status: draft`, then commit `status: shaped` again to hand it off anew.';
+
 /** Show each rejection in Herdr until it has been shown: a notification, and a workspace whose status label carries the reason. */
 function reportRejections(ctx) {
   for (const handoff of Object.values(ctx.state.handoffs)) {
@@ -71,7 +74,7 @@ function reportRejections(ctx) {
     try {
       handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} [REJECTED]` });
       ctx.herdr.showState(handoff.workspaceId, 'REJECTED', `${name} [REJECTED: ${handoff.rejected}]`);
-      ctx.herdr.notify(`Spec ${name} rejected`, handoff.rejected);
+      ctx.herdr.notify(`Spec ${name} rejected`, `${handoff.rejected}. ${REJECTION_REMEDY}`);
       handoff.reported = true;
     } catch (error) {
       ctx.log(`could not show the rejection of ${handoff.path} in Herdr: ${error.message}; will retry on the next poll`);

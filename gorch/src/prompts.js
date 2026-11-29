@@ -1,6 +1,7 @@
 // The CAO requests of the three roles: the Implementer and the Reviewer of a Task, and the Scribe who records a Human Decision in the spec.
 // Each is built from the Task's spec context (`ctx.specs.ofTask`), so every role sees the same spec revision.
 import { parentBranchDrift, renderDrift } from './drift.js';
+import { CHOICE } from './inbox.js';
 import { verdictInstructions } from './verdict.js';
 
 export const list = (items) => items.map((c) => `- ${c}`).join('\n');
@@ -39,6 +40,6 @@ export function scribeRequest(ctx, task) {
     protocol,
     role,
     task,
-    `${protocol.scribePrompt}\n\n# Your Task\n\nID: ${def.id}\nTitle: ${def.title}\n\n# Human Decision (Inbox thread ${task.inboxThreadId})\n\n${answers}${task.decision.findings?.length ? `\n\n# What the Blocked Run found\n\n${list(task.decision.findings)}` : ''}${task.decision.choice === 'followup' ? '\n\n# Follow-up decision\n\nThe Decision Maker chose a Follow-up Spec for this Task, which will be abandoned: defer all of its work to the Follow-up Spec you write at the path below, and record the deferral in the current spec.' : ''}\n\n# Paths\n\nCurrent spec: ${handoff.path}\nFollow-up Spec, if the decision adds scope: ${followupPath}\n\n# Current spec\n\n${text}`,
+    `${protocol.scribePrompt}\n\n# Your Task\n\nID: ${def.id}\nTitle: ${def.title}\n\n# Human Decision (Inbox thread ${task.inboxThreadId})\n\n${answers}${task.decision.findings?.length ? `\n\n# What the Blocked Run found\n\n${list(task.decision.findings)}` : ''}${task.decision.choice === CHOICE.followUp ? '\n\n# Follow-up decision\n\nThe Decision Maker chose a Follow-up Spec for this Task, which will be abandoned: defer all of its work to the Follow-up Spec you write at the path below, and record the deferral in the current spec.' : ''}\n\n# Paths\n\nCurrent spec: ${handoff.path}\nFollow-up Spec, if the decision adds scope: ${followupPath}\n\n# Current spec\n\n${text}`,
   );
 }

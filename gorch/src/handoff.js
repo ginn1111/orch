@@ -32,7 +32,7 @@ export function findShapedCommits(git) {
 function parentBranchOf(git, commit, slug, defaultBranch) {
   const candidates = git
     .lines('branch', '--contains', commit, '--format=%(refname:short)')
-    .filter((b) => !b.startsWith(`feat/${slug}/`));
+    .filter((b) => typeof slug !== 'string' || !b.startsWith(`feat/${slug}/`));
   const own = candidates.filter((b) => git.lines('rev-list', '--first-parent', b).includes(commit));
   if (own.includes(defaultBranch)) return defaultBranch;
   const pool = own.length > 0 ? own : candidates;
@@ -40,7 +40,7 @@ function parentBranchOf(git, commit, slug, defaultBranch) {
 }
 
 /**
- * New handoffs not yet in `state.handoffs`; the caller records them. A spec a human already set to `completed` on its Parent Branch is
+ * New handoffs not yet in `state.handoffs`; the caller records them (`slug` is whatever the spec says, even when it is not a string). A spec a human already set to `completed` on its Parent Branch is
  * never handed off again, whatever the state file or the Task branches say.
  */
 export function detectHandoffs(git, state, { defaultBranch }) {
@@ -48,10 +48,10 @@ export function detectHandoffs(git, state, { defaultBranch }) {
   for (const { commit, path } of findShapedCommits(git)) {
     const key = `${commit}:${path}`;
     if (state.handoffs[key]) continue;
+    // A missing or non-string slug is still a handoff: the Task Graph reader rejects it, and the rejection is shown.
     const slug = parseFrontmatter(git.show(commit, path))?.data.slug;
-    if (typeof slug !== 'string') continue;
     // State is rebuildable: a lost state file must not restart a spec whose Task branches already exist.
-    if (git.lines('branch', '--list', `feat/${slug}/*`, '--contains', commit, '--format=%(refname:short)').length > 0) continue;
+    if (typeof slug === 'string' && git.lines('branch', '--list', `feat/${slug}/*`, '--contains', commit, '--format=%(refname:short)').length > 0) continue;
     const parentBranch = parentBranchOf(git, commit, slug, defaultBranch);
     if (parentBranch && statusAt(git, parentBranch, path) !== 'completed') fresh.push({ key, commit, path, slug, parentBranch });
   }

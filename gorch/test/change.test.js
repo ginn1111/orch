@@ -215,6 +215,7 @@ describe('the fix passes review and the PR is updated', () => {
     assert.equal(workspace('client').tokens.state, 'NEED_DECISION');
     const [message] = w.inboxMessages().filter((m) => m.thread === 'ginflow/auth-refresh/client');
     assert.match(message.body, /Conflicting files: src\/shared\.js/);
+    assert.match(message.body, /```diff[\s\S]*client/); // the Task has a base: its patch {base}...HEAD goes with the conflict
     assert.deepEqual(prFor(CLIENT).labels, []);
     assert.equal(requestsFor('client').length, 2); // no worker ran
   });
@@ -274,7 +275,10 @@ describe('the Decision Maker fixes the blocked published Task by hand', () => {
     await w.poll();
     assert.deepEqual(prFor(CLIENT).labels, []);
     assert.equal(workspace('client').tokens.state, 'NEED_DECISION');
-    assert.match(w.inboxMessages().at(-1).body, /depends on a Task that was abandoned/);
+    const { body } = w.inboxMessages().at(-1);
+    assert.match(body, /depends on a Task that was abandoned/);
+    assert.match(body, /```diff[\s\S]*src\/client\.js/); // the started dependent has a base: its patch {base}...HEAD goes with it
+    assert.doesNotMatch(body, /src\/api\.js/);
   });
 });
 

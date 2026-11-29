@@ -15,7 +15,8 @@
 //                                  Task is abandoned, its branch kept because it holds the draft.
 // Every Inbox failure changes nothing and is retried on the next poll.
 import { advanceStep, describeStep } from './cao.js';
-import { CHOICES, DEPENDENCY_ABANDONED_CHOICES, InboxError, questionState } from './inbox.js';
+import { BLOCKED_KINDS } from './blocked-run.js';
+import { attemptInbox, CHOICE, CHOICES, DEPENDENCY_ABANDONED_CHOICES, questionState } from './inbox.js';
 import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
 import { openFollowUpWorktree } from './stacker.js';
 import { abandoned, decisionTaken, dependencyDropped, followUpRecorded, manualFixed, scribeDropped, scribeRecorded, scribeWorktreeOpened, taskKey } from './task-lifecycle.js';
@@ -50,35 +51,24 @@ function readAnswers(ctx, task) {
 
 /** Look for a sent answer to the Task's Blocked Run; when there is one, the Task takes the Human Decision. */
 function checkDecision(ctx, task) {
-  let questions;
-  try {
-    questions = readAnswers(ctx, task);
-  } catch (error) {
-    if (!(error instanceof InboxError)) throw error;
-    ctx.log(`${taskKey(task)}: ${error.message}; the thread will be read again on the next poll`);
-    return;
-  }
+  const read = attemptInbox(ctx.log, taskKey(task), 'the thread will be read again on the next poll', () => readAnswers(ctx, task));
+  const questions = read?.value;
   if (!questions) return;
   const picked = questions.flatMap((q) => q.answer.selected ?? []).map(normalizeChoice);
   const answers = questions.map((q) => ({ prompt: q.prompt ?? q.q ?? '', answer: answerText(q.answer) }));
-  if (task.blocked.kind === 'dependency_abandoned') {
+  const pickedAmong = (names) => names.find((name) => picked.includes(normalizeChoice(CHOICES[name])));
+  if (task.blocked.kind === BLOCKED_KINDS.dependencyAbandoned) {
     // Only the three choices count: an answer that picks none of them decides nothing.
-    const chosen = ['abandon', 'dropDependency', 'followUp'].find((name) => picked.includes(normalizeChoice(CHOICES[name])));
+    const chosen = pickedAmong([CHOICE.abandon, CHOICE.dropDependency, CHOICE.followUp]);
     if (!chosen) return void ctx.log(`${taskKey(task)}: the answer picks none of ${DEPENDENCY_ABANDONED_CHOICES.join(', ')}; waiting for one`);
-    const abandonedIds = task.blocked.findings.map((f) => f.replace(/^Abandoned dependency: /, ''));
-    if (chosen === 'dropDependency') {
-      try {
-        ctx.inbox.resolveThread(task);
-      } catch (error) {
-        if (!(error instanceof InboxError)) throw error;
-        return void ctx.log(`${taskKey(task)}: ${error.message}; the decision will be applied on the next poll`);
-      }
-      return void dependencyDropped(ctx, task, abandonedIds);
+    if (chosen === CHOICE.dropDependency) {
+      if (!attemptInbox(ctx.log, taskKey(task), 'the decision will be applied on the next poll', () => ctx.inbox.resolveThread(task))) return;
+      return void dependencyDropped(ctx, task, task.blocked.abandonedIds);
     }
-    return void decisionTaken(ctx, task, { choice: chosen === 'abandon' ? 'abandon' : 'followup', answers });
+    return void decisionTaken(ctx, task, { choice: chosen, answers });
   }
-  const choice = picked.includes(normalizeChoice(CHOICES.abandon)) ? 'abandon' : picked.includes(normalizeChoice(CHOICES.manual)) ? 'manual' : 'reconcile';
-  decisionTaken(ctx, task, { choice, answers });
+  // Any answer that picks neither Abandon nor Fix it manually is Narrow the spec (a Decision Boundary's own choices included).
+  decisionTaken(ctx, task, { choice: pickedAmong([CHOICE.abandon, CHOICE.manual]) ?? CHOICE.narrow, answers });
 }
 
 /** Why the Scribe's commit is not acceptable, or null. */
@@ -94,7 +84,7 @@ function scribeProblem(ctx, task) {
     .map((line) => line.split('\t'))
     .map(([status, path]) => ({ status, path }));
   if (changed.length === 0) return 'it changed nothing under docs/shaped';
-  if (task.decision.choice === 'followup' && !changed.some(({ status, path }) => status === 'A' && path !== handoff.path)) return 'it drafted no Follow-up Spec (a new file under docs/shaped)';
+  if (task.decision.choice === CHOICE.followUp && !changed.some(({ status, path }) => status === 'A' && path !== handoff.path)) return 'it drafted no Follow-up Spec (a new file under docs/shaped)';
   for (const { status, path } of changed) {
     if (path === handoff.path) {
       const graph = status === 'D' ? { ok: false, reason: 'the spec was deleted' } : readTaskGraph(ctx.git.show(head, path));
@@ -112,7 +102,7 @@ async function reconcile(ctx, task, scribeRequest) {
   const r = await advanceStep(ctx, task, 'scribe', () => scribeRequest(ctx, task));
   if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('scribe', r)}`);
   const problem = scribeProblem(ctx, task);
-  if (!problem) return task.decision.choice === 'followup' ? followUpRecorded(ctx, task) : scribeRecorded(ctx, task);
+  if (!problem) return task.decision.choice === CHOICE.followUp ? followUpRecorded(ctx, task) : scribeRecorded(ctx, task);
   ctx.git.run('-C', task.path, 'reset', '--hard', task.decision.headBefore);
   scribeDropped(ctx, task, problem);
 }

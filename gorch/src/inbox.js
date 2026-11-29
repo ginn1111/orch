@@ -14,8 +14,17 @@ export class InboxRefused extends InboxError {}
 
 const CALL_TIMEOUT_MS = 60_000;
 
-/** The choices offered by a Blocked Run that has no Decision Boundary question (the first three) and by an abandoned dependency (the last two). Answers are matched against these labels. */
-export const CHOICES = { narrow: 'Narrow the spec', manual: 'Fix it manually', abandon: 'Abandon', dropDependency: 'Drop dependency', followUp: 'Follow-up' };
+/** The one spelling of every choice a Decision Maker can pick. A Human Decision (`task.decision.choice`) is one of these names. */
+export const CHOICE = Object.freeze({ narrow: 'narrow', manual: 'manual', abandon: 'abandon', dropDependency: 'dropDependency', followUp: 'followUp' });
+
+/** The labels of the choices, by name: those offered by a Blocked Run that has no Decision Boundary question (narrow, manual, abandon) and by an abandoned dependency (abandon, dropDependency, followUp). Answers are matched against these labels. */
+export const CHOICES = Object.freeze({
+  [CHOICE.narrow]: 'Narrow the spec',
+  [CHOICE.manual]: 'Fix it manually',
+  [CHOICE.abandon]: 'Abandon',
+  [CHOICE.dropDependency]: 'Drop dependency',
+  [CHOICE.followUp]: 'Follow-up',
+});
 
 /** The choices of a `dependency_abandoned` Blocked Run: abandon this Task too, remove the abandoned dependency, or defer its work to a Follow-up Spec. */
 export const DEPENDENCY_ABANDONED_CHOICES = [CHOICES.abandon, CHOICES.dropDependency, CHOICES.followUp];
@@ -32,6 +41,20 @@ export function questionState(raw) {
   if (/^open/.test(text)) return 'open';
   if (/^(closed|replaced|skipped)/.test(text)) return 'closed';
   return 'other';
+}
+
+/**
+ * Run an Inbox call `fn`: `{ value }`, or null when the Inbox is unreachable or refuses (logged as `who: message; retry`, nothing changed).
+ * Anything that is not an InboxError is a bug and propagates.
+ */
+export function attemptInbox(log, who, retry, fn) {
+  try {
+    return { value: fn() };
+  } catch (error) {
+    if (!(error instanceof InboxError)) throw error;
+    log(`${who}: ${error.message}; ${retry}`);
+    return null;
+  }
 }
 
 export const threadName = ({ slug, taskId }) => `ginflow/${slug}/${taskId}`;

@@ -71,7 +71,7 @@ export async function checkPrerequisites(cfg, io) {
 
   try {
     const out = io.run('herdr', ['status', 'server']);
-    if (!/status:\s*running/i.test(out)) need('herdr', `the Herdr server is not running (\`herdr status server\` said: ${oneLine(out)}). Start Herdr.`);
+    if (!/status:\s*running/i.test(out)) need('herdr', `the Herdr server is not running (\`herdr status server\` said: ${collapseWhitespace(out)}). Start Herdr.`);
   } catch (error) {
     need('herdr', `cannot ask Herdr for its server status (${error.message}). Install Herdr and start it.`);
   }
@@ -84,7 +84,7 @@ export async function checkPrerequisites(cfg, io) {
     else throw error;
   }
 
-  const login = (token) => oneLine(io.run('gh', ['api', 'user', '--jq', '.login'], { token }));
+  const login = (token) => collapseWhitespace(io.run('gh', ['api', 'user', '--jq', '.login'], { token }));
   if (!cfg.botToken) need('bot token', 'no bot token: set GINFLOW_GITHUB_TOKEN to the bot account\'s token.');
   else {
     try {
@@ -100,7 +100,7 @@ export async function checkPrerequisites(cfg, io) {
       need('gh login', `your own gh login and the bot token are the same account (${facts.botLogin}). The rules check needs your own login and the pull requests the bot's.`);
     }
   } catch (error) {
-    need('gh login', `your own gh login is not usable (${oneLine(error.message)}). Run \`gh auth login\`; the rules check reads rulesets with it.`);
+    need('gh login', `your own gh login is not usable (${collapseWhitespace(error.message)}). Run \`gh auth login\`; the rules check reads rulesets with it.`);
   }
 
   if (!REPO_NAME.test(cfg.sandboxRepo ?? '')) need('sandbox repository', 'no sandbox repository: set GINFLOW_SANDBOX_REPO to owner/name.');
@@ -111,13 +111,13 @@ export async function checkPrerequisites(cfg, io) {
       if (!facts.defaultBranch) need('sandbox repository', `${cfg.sandboxRepo} has no default branch yet; push one commit to it first.`);
       if (!WRITE_ROLES.has(repo.viewerPermission)) need('sandbox repository', `the bot has ${repo.viewerPermission ?? 'no'} permission on ${cfg.sandboxRepo}; it needs write.`);
     } catch (error) {
-      need('sandbox repository', `the bot cannot read ${cfg.sandboxRepo} (${oneLine(error.message)}).`);
+      need('sandbox repository', `the bot cannot read ${cfg.sandboxRepo} (${collapseWhitespace(error.message)}).`);
     }
   }
   return { missing, facts };
 }
 
-const oneLine = (text) => String(text).replace(/\s+/g, ' ').trim();
+const collapseWhitespace = (text) => String(text).replace(/\s+/g, ' ').trim();
 
 // ---- default-branch rules ------------------------------------------------------------------------------------------
 

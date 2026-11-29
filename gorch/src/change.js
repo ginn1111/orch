@@ -6,6 +6,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { focusedTask } from './attach.js';
+import { BLOCKED_KINDS } from './blocked-run.js';
 import { CHOICES } from './inbox.js';
 import { loadState } from './state.js';
 import { block, isBlockable, isRerunnable, rerun, taskKey } from './task-lifecycle.js';
@@ -41,7 +42,7 @@ function blockPublished(ctx, task) {
     ctx,
     task,
     {
-      kind: 'change_requested',
+      kind: BLOCKED_KINDS.changeRequested,
       findings: [`Published as ${task.prUrl} at ${task.reviewedCommit}.`],
       questions: [{ prompt: `What should change in the published work of Task ${task.taskId} (${def.title})? Describe it in your answer, or choose how to go on.`, choices: [CHOICES.narrow, CHOICES.manual, CHOICES.abandon] }],
       published: true,

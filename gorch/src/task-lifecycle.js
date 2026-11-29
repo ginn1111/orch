@@ -14,8 +14,8 @@
 //   - A Task leaving a Human Decision, or re-run, starts a fresh review loop. One whose dependencies' heads still have to be merged
 //     (`refreshPending`, after a dependency conflict) goes through `refresh` first, then resumes.
 import { join } from 'node:path';
-import { blockWithoutPatch, dependencyConflictBlock, sendBlockedRun } from './blocked-run.js';
-import { DEPENDENCY_ABANDONED_CHOICES, InboxError } from './inbox.js';
+import { BLOCKED_KINDS, blockWithoutPatch, dependencyConflictBlock, sendBlockedRun } from './blocked-run.js';
+import { attemptInbox, CHOICE, DEPENDENCY_ABANDONED_CHOICES } from './inbox.js';
 
 // ---- identity ------------------------------------------------------------------------------------------------------------------------------
 // A Task is named by `{ slug, taskId }`: a state record already is one, and `taskRef(handoff, def)` makes one from the Task Graph.
@@ -173,9 +173,9 @@ export function block(ctx, task, blocked, commit) {
 }
 
 /** Record a Blocked Run judged at `{ commit, specRevision, title }`, under a new idempotency key (`attempt`). `block` without the spec lookup. */
-export function recordBlock(ctx, task, { kind, findings, questions = [], maxLoops, patch, published }, { commit, specRevision, title }) {
+export function recordBlock(ctx, task, { kind, findings, questions = [], maxLoops, patch, published, abandonedIds }, { commit, specRevision, title }) {
   task.blockSeq = (task.blockSeq ?? 0) + 1;
-  task.pendingBlock = { kind, findings, questions, commit, attempt: task.blockSeq, specRevision, title, maxLoops, patch, published };
+  task.pendingBlock = { kind, findings, questions, commit, attempt: task.blockSeq, specRevision, title, maxLoops, patch, published, abandonedIds };
   task.phase = 'blocking';
   task.step = null;
   changed(ctx, task, `${kind}; Blocked Run`);
@@ -200,24 +200,18 @@ export function blockOnAbandoned(ctx, task, abandonedIds) {
   const prompt = `Task ${task.taskId} (${def.title}) depends on abandoned Task ${abandonedIds.join(', ')}. How should it go on?`;
   const findings = abandonedIds.map((id) => `Abandoned dependency: ${id}`);
   ctx.log(`${taskKey(task)}: depends on abandoned ${abandonedIds.join(', ')}`);
-  block(ctx, task, { kind: 'dependency_abandoned', findings, questions: [{ prompt, choices: DEPENDENCY_ABANDONED_CHOICES }], patch: false, published }, task.branch ? ctx.git.revParse(task.branch) : handoff.commit);
+  block(ctx, task, { kind: BLOCKED_KINDS.dependencyAbandoned, findings, questions: [{ prompt, choices: DEPENDENCY_ABANDONED_CHOICES }], abandonedIds, published }, task.branch ? ctx.git.revParse(task.branch) : handoff.commit);
 }
 
 /** Post the pending Blocked Run. True once the Inbox has it (NEED_DECISION, a Herdr notification); an unreachable or refusing Inbox changes nothing. */
 export function postBlock(ctx, task) {
-  let sent;
-  try {
-    sent = sendBlockedRun(ctx, task);
-  } catch (error) {
-    if (!(error instanceof InboxError)) throw error;
-    ctx.log(`${taskKey(task)}: ${error.message}; the Blocked Run will be posted again on the next poll`);
-    return false;
-  }
-  const { reply, summary } = sent;
+  const sent = attemptInbox(ctx.log, taskKey(task), 'the Blocked Run will be posted again on the next poll', () => sendBlockedRun(ctx, task));
+  if (!sent) return false;
+  const { reply, summary } = sent.value;
   const pending = task.pendingBlock;
   task.inboxThreadId = reply.threadId;
   task.inboxMessageId = reply.messageId;
-  task.blocked = { kind: pending.kind, commit: pending.commit, messageId: reply.messageId, cursor: reply.cursor, findings: pending.findings };
+  task.blocked = { kind: pending.kind, commit: pending.commit, messageId: reply.messageId, cursor: reply.cursor, findings: pending.findings, abandonedIds: pending.abandonedIds };
   delete task.pendingBlock;
   task.phase = 'blocked';
   changed(ctx, task, `Blocked Run (${task.blocked.kind}) posted to the Inbox thread ${reply.threadId}`);
@@ -231,10 +225,11 @@ export function postBlock(ctx, task) {
 
 // ---- Human Decisions -----------------------------------------------------------------------------------------------------------------------
 
-const DECISION_PHASE = { abandon: 'abandoning', manual: 'manual', reconcile: 'reconciling', followup: 'reconciling' };
+const DECISION_PHASE = { [CHOICE.abandon]: 'abandoning', [CHOICE.manual]: 'manual', [CHOICE.narrow]: 'reconciling', [CHOICE.followUp]: 'reconciling' };
 
-/** A Decision Maker answered the Blocked Run: `choice` (`reconcile`, `manual`, `abandon`) and the `answers` as `[{ prompt, answer }]`. Shown RECONCILING at once. */
+/** A Decision Maker answered the Blocked Run: `choice` (a `CHOICE` name: `narrow`, `manual`, `abandon` or `followUp`; any other throws) and the `answers` as `[{ prompt, answer }]`. Shown RECONCILING at once. */
 export function decisionTaken(ctx, task, { choice, answers }) {
+  if (!Object.hasOwn(DECISION_PHASE, choice)) throw new Error(`unknown Human Decision choice "${choice}"`);
   task.decision = { messageId: task.blocked.messageId, choice, findings: task.blocked.findings ?? [], answers, headBefore: task.branch ? ctx.git.revParse(task.branch) : null };
   delete task.blocked;
   task.phase = DECISION_PHASE[choice];
@@ -252,7 +247,7 @@ export function scribeDropped(ctx, task, problem) {
   const { findings } = task.decision;
   delete task.decision;
   ctx.log(`${taskKey(task)}: the Scribe's work was dropped ${MAX_SCRIBE_ATTEMPTS} times (${problem})`);
-  block(ctx, task, blockWithoutPatch('scribe_failed', [...findings, `The Scribe could not record the decision after ${MAX_SCRIBE_ATTEMPTS} tries: ${problem}`]), ctx.git.revParse(task.branch));
+  block(ctx, task, blockWithoutPatch(BLOCKED_KINDS.scribeFailed, [...findings, `The Scribe could not record the decision after ${MAX_SCRIBE_ATTEMPTS} tries: ${problem}`]), ctx.git.revParse(task.branch));
 }
 
 /**

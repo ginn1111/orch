@@ -53,6 +53,33 @@ describe('malformed Task Graph', () => {
     });
   }
 
+  for (const [name, frontmatterSlug] of [['no slug', null], ['a non-string slug', 'slug: [a, b]\n']]) {
+    it(`rejects a spec with ${name}: nothing starts, and Herdr shows why`, async () => {
+      const text = specText({ tasks: [t('a', AC)] }).replace(/^slug: .*\n/m, frontmatterSlug ?? '');
+      w.shape({ text });
+      const { code } = await w.poll();
+
+      assert.equal(code, 0);
+      assert.deepEqual(w.branches().filter((b) => b.startsWith('feat/')), []);
+      assert.equal(w.cao.requests.length, 0);
+      assert.match(w.notifications()[0].body, /slug .* is not usable in a branch name/);
+      assert.equal(w.workspaces()[0].tokens.state, 'REJECTED');
+    });
+  }
+
+  it('says how to fix a rejected spec, and committing draft then shaped again hands it off', async () => {
+    const bad = specText({ tasks: [t('a', ['AC-1', 'AC-2'])] });
+    w.shape({ text: bad });
+    await w.poll();
+    assert.match(w.notifications()[0].body, /status: draft.*status: shaped/);
+
+    w.commit('shape/auth-refresh', 'docs/shaped/auth-refresh.md', specText({ status: 'draft', tasks: [t('a', AC)] }), 'Back to draft');
+    w.commit('shape/auth-refresh', 'docs/shaped/auth-refresh.md', specText({ tasks: [t('a', AC)] }), 'Shape again');
+    w.cao.queue({ state: 'running' });
+    await w.poll();
+    assert.ok(w.branches().includes('feat/auth-refresh/a'));
+  });
+
   it('reports every problem at once', async () => {
     w.shape({ text: specText({ tasks: [t('a', ['AC-1'], ['ghost'])] }) });
     await w.poll();

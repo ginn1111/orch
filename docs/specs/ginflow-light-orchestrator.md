@@ -38,7 +38,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 6. As a spec author, I want to declare a Task Graph in the spec frontmatter, with each Task's stable ID, title, dependencies, and the acceptance criteria it owns, so that the work splits into separately reviewable pieces.
 7. As a spec author, I want each acceptance criterion to belong to exactly one Task, so that nothing is built twice or forgotten.
 8. As a spec author, I want a Task Graph with an unknown dependency, a cycle, or a criterion owned by no Task or by several to start nothing, so that a malformed spec never produces partial work.
-9. As a spec author, I want Herdr to show why a Task Graph was rejected, as a notification and a status label on a workspace of its own (`{spec} [REJECTED]`), so that I can fix the spec.
+9. As a spec author, I want Herdr to show why a Task Graph was rejected, as a notification and a status label on a workspace of its own (`{spec} [REJECTED]`), so that I can fix the spec. A spec with no usable `slug` is rejected the same way. A shaped commit hands off once, so the author fixes a rejected spec by committing `status: draft` and then `status: shaped` again; the rejection message says so.
 10. As a spec author, I want one Allowed File Scope for the whole spec, with no per-Task scope, so that shaping stays light.
 11. As a spec author, I want the plugin to read every document from the Parent Branch at the shaped commit, so that execution uses exactly what I approved.
 
@@ -227,8 +227,8 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   A reply with no parseable block counts as `defects`. The exact block format is chosen during implementation and recorded under **Needs verification** in its PR.
 - **Inbox message for a Blocked Run**:
   - one question per open Decision Boundary; or, for `loops_exhausted` or a merge conflict, the defects or conflicting branches, with the choices *narrow the spec*, *fix it manually*, and *abandon*;
-  - the patch `{base}...HEAD` as a fenced `diff` block in the message body, omitted when the dependency merge never produced a base;
-  - an idempotency key built from the spec revision, the task ID, and the commit.
+  - the patch `{base}...HEAD` as a fenced `diff` block in the message body, included whenever the Task has a base (so also for an abandoned dependency of a started Task and for a conflict on refresh), omitted only when the dependency merge never produced a base, and for `scribe_failed`. A patch longer than 200,000 characters is cut there as a safety cap; the message then ends the patch with a line saying it was truncated and which `git diff {base}...HEAD` to run in the worktree for the rest;
+  - an idempotency key built from the spec revision, the task ID, and the commit with the Blocked Run's attempt number (`{commit}#{attempt}`), so a retried send reuses it while every new Blocked Run at the same commit is a new message.
 - **Deciding when to act**: the plugin reads the thread from its last cursor (`after`, starting from the cursor `send_message` returned), always asking for the Blocked Run message itself (`message_id`), so an answer to it given later is still read. It acts when no question in the latest Blocked Run message is still open, and at most once per answered message.
 - **Applying a decision**:
   - *clarify or narrow*: the Scribe updates the spec on the Task branch, and the Task restarts at implementation;
