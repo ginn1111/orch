@@ -36,7 +36,13 @@ flowchart LR
 
 - Node 20+.
 - Herdr 0.8.0 or later, running (`herdr status server` says running).
-- `cao-server` reachable at `GINFLOW_CAO_URL`.
+- `cao-server` reachable at `GINFLOW_CAO_URL`, with CAO's Herdr terminal backend on Herdr's default session, so every step opens as a tab in its Task Workspace:
+  ```sh
+  cao config set terminal.backend herdr
+  cao config set terminal.herdr_session default
+  cao config get terminal.backend   # "herdr"
+  ```
+  These are global CAO settings (`settings.json`, see `cao config path`), and the Herdr backend is experimental in CAO 2.5.5. **Restart `cao-server` after changing them, and only when no Task is EXECUTING or REVIEWING**: a restart loses a step in progress, and its Task then errors and retries. Check the Herdr workspaces' labels first, too: CAO resolves the session name by exact label, so a leftover workspace carrying a Task's label (a kept sandbox run) makes that Task's steps run without a tab.
 - The Plannotator Inbox turned on (`plannotator inbox`), and an Inbox command that reaches it.
 - `gh` installed.
 - A GitHub bot with write access to the target repository: a bot account's token, or a GitHub App installed on the repository (Contents, Pull requests and Issues write) with its private key in a file. The plugin finds the installation from `origin`, mints a one-hour installation token scoped to the repository, and renews it as needed.
@@ -183,12 +189,15 @@ It reads the same configuration as the plugin, needs `GINFLOW_SANDBOX_REPO` (a t
 | Line starts with | Checked | Fix |
 | --- | --- | --- |
 | `cao-server` | `GET {GINFLOW_CAO_URL}/health` gets any HTTP answer | start `cao-server`, or set `GINFLOW_CAO_URL` |
+| `CAO settings` | `cao config get terminal.backend` is `herdr` and `terminal.herdr_session` is `default` | `cao config set ...` as above, then restart `cao-server` (only when no Task is EXECUTING or REVIEWING) |
 | `herdr` | `herdr status server` says running | install and start Herdr |
 | `Inbox` | the Inbox command answers `read_thread` | turn the Inbox on with `plannotator inbox`; the check uses the local `plannotator`, so unset `GINFLOW_INBOX_COMMAND` unless it is a local command |
 | `bot token` | a bot identity is configured and `gh` can use it | set `GINFLOW_GITHUB_TOKEN`, or the GitHub App pair installed on the sandbox repository |
 | `bot login` | the token's account equals `GINFLOW_BOT_LOGIN` (only when set) | use the bot's token |
 | `gh login` | your own `gh` login works and is not the bot | `gh auth login` as yourself |
 | `sandbox repository` | `GINFLOW_SANDBOX_REPO` is `owner/name`, has a default branch, the bot has write | set it, push one commit, grant the bot write |
+
+When the `cao` command is not on your `PATH` or cannot read the settings, the doctor does not fail: it prints `MANUAL prerequisite: ...` to stderr, naming the settings to confirm by hand (and that `cao-server` was restarted after setting them). It cannot see whether `cao-server` was restarted either way.
 
 A configuration error stops it before any check: a GitHub token and a GitHub App both set, only half of the App pair, or an unreadable `config.json`.
 
@@ -201,7 +210,15 @@ What the doctor does not check; do these by hand:
 - The real Inbox: the check never touches the VPS, so test `GINFLOW_INBOX_COMMAND` yourself.
 - One real Poll: `node gorch/bin/watcher.js poll` runs one Poll with the plugin's configuration, logs timestamped lines and exits 0; a crash logs `poll failed:` with the stack and exits 1.
 
-Without `--prereqs-only` the integration check drives a throwaway one-Task spec through the real tools (real agents, model credits) and prints one PASS/FAIL line per check; see `node gorch/bin/integration-check.js --help`.
+Without `--prereqs-only` the integration check drives a throwaway four-Task spec through the real tools (real agents, model credits) and prints one PASS/FAIL line per check; see `node gorch/bin/integration-check.js --help`. It is run by hand only, never in CI. Three of its checks cover the Task Workspace:
+
+| Check line | PASS means | A FAIL says |
+| --- | --- | --- |
+| `Each step opens as a tab in the Task Workspace under CAO's name and is renamed once it settles` | each Task's workspace has its `status` tab, and every settled step's tab was seen as `{agent}-{4 hex}` while the step ran (the check samples every 20 s, so a short step may go unseen; one seen step is enough) and is now `{role} #{attempt}` | `once settled the tab is named "...": the rename did not happen; `no tab`: CAO ran the step without the session (`session_name` rejected, workspace label ambiguous), see the log lines; `no step's tab was seen ...`: every step finished between samples, re-run |
+| `Every real step wrote result.json (the Reviewer also its verdict file) and the plugin acted on it` | for every step: `result.json` is valid, the Reviewer's `verdict` file exists, and the Task moved on (published, looped back or blocked), so the plugin used the files and never CAO's `last_message` | the message names the Task, role and job: the missing or malformed file, `the worker reported an error`, or `did not act on it` |
+| `A step past its timeout settles as an error in CAO's handoff result and its tab survives teardown: false`, then `The plugin closes the timed-out step's tab before the role's next step` | a throwaway workspace ran a real Implementer with `timeout` 5 s that is told to sleep; CAO's `GET /handoff-results/{job_id}` read `state: error`, the tab was still in the workspace, then the plugin's role-tab close removed it. The PASS line quotes CAO's error message, and adds `(no mention of a timeout)` when it does not say so | `ended as running`: CAO never timed the step out (the timeout is not enforced); `reads state ...`: the result is not an error; `is gone`: CAO tore the tab down despite `teardown: false`; `still in the Task Workspace`: the plugin's close failed |
+
+The saved responses (`--out`) include `CAO handoff-results (timed-out step)` and one `Herdr tab list` per Task: attach the timed-out step's PASS line to the sub-issue as the recorded result.
 
 ## When something is wrong
 

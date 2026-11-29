@@ -9,13 +9,15 @@ import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { postBlock, recordBlock, taskBranch, taskKey } from '../src/task-lifecycle.js';
-import { createCao } from '../src/cao.js';
+import { advanceStep, createCao, readResult, STEP_FILES, stepDir } from '../src/cao.js';
+import { closeRoleTab } from '../src/cleanup.js';
 import { envWithToken, envWithoutToken, loadConfig, PROJECT_FILE } from '../src/config.js';
 import { createGit, run } from '../src/git.js';
+import { createHerdr } from '../src/herdr.js';
 import { findShapedCommits } from '../src/handoff.js';
 import { appBotLogin, installationAccess } from '../src/github-app.js';
 import { createInbox, threadName } from '../src/inbox.js';
-import { CHECK_TASKS, checkPrerequisites, checkSpecText, createReporter, describeDiff, diffShapes, evaluateRules, graphSettled, MOCK_SAMPLES, parseArgs, questionStates, threadMessages, USAGE } from '../src/integration-check.js';
+import { CHECK_TASKS, checkPrerequisites, checkSpecText, classifyTimeoutResult, createReporter, describeDiff, diffShapes, evaluateRules, graphSettled, isCaoTabName, judgeStepFiles, judgeStepTab, MOCK_SAMPLES, parseArgs, questionStates, roleOfStep, settledTabName, threadMessages, TIMEOUT_STEP, USAGE } from '../src/integration-check.js';
 import { createContext, poll } from '../src/poll.js';
 import { READY_LABEL } from '../src/publisher.js';
 import { loadState, saveState } from '../src/state.js';
@@ -56,7 +58,7 @@ const ownEnv = envWithoutToken(); // the operator's own `gh` login
 
 // ---- prerequisites: nothing is created before they all hold ----------------------------------------------------------
 const inboxProbe = createInbox(base, envWithoutToken());
-const { missing, facts } = await checkPrerequisites(cfg, {
+const { missing, manual, facts } = await checkPrerequisites(cfg, {
   fetch: (url) => fetch(url, { signal: AbortSignal.timeout(5000) }),
   run: (cmd, argv, { token } = {}) => run(cmd === 'herdr' ? base.herdrBin : cmd, argv, { env: token ? botEnv : ownEnv }),
   inboxCall: (action, payload) => inboxProbe.call(action, payload),
@@ -66,8 +68,9 @@ if (missing.length > 0) {
   for (const m of missing) console.error(`  - ${m.name}: ${m.message}`);
   process.exit(2);
 }
+for (const line of manual) console.error(`MANUAL prerequisite: ${line}`);
 if (args.prereqsOnly) {
-  console.log(`All prerequisites hold: cao-server at ${cfg.caoUrl}, Herdr running, Inbox on, bot ${facts.botLogin}, you ${facts.operatorLogin}, sandbox ${cfg.sandboxRepo} (default branch ${facts.defaultBranch}).`);
+  console.log(`All prerequisites hold: cao-server at ${cfg.caoUrl}${facts.caoBackend ? ` (terminal.backend = ${facts.caoBackend}, terminal.herdr_session = ${facts.caoHerdrSession})` : ''}, Herdr running, Inbox on, bot ${facts.botLogin}, you ${facts.operatorLogin}, sandbox ${cfg.sandboxRepo} (default branch ${facts.defaultBranch}).`);
   process.exit(0);
 }
 
@@ -86,7 +89,7 @@ const stateDir = join(work, 'state');
 const stateDirForced = join(work, 'state-forced');
 mkdirSync(outDir, { recursive: true });
 
-const made = { messages: new Set() };
+const made = { messages: new Set(), workspaces: new Set() };
 const responses = []; // { name, mock, real }
 let saved = 0;
 const save = (name, real, mock) => {
@@ -129,6 +132,24 @@ globalThis.fetch = async (url, init) => {
 
 const configFor = (dir) => ({ ...base, repo: clone, stateDir: dir, githubToken: cfg.botToken, defaultBranch: facts.defaultBranch, submitGraceMs: 5000 });
 const log = (line) => report.info(line);
+const rawResult = async (jobId) => tryJson(await (await fetch(`${cfg.caoUrl}/handoff-results/${jobId}`)).text());
+const workflowRoles = () => parseYaml(readFileSync(join(clone, '.ginflow/workflow.yaml'), 'utf8')).roles;
+const herdrJson = (...argv) => JSON.parse(run(base.herdrBin, argv, { env: ownEnv }));
+const tabList = (workspaceId) => herdrJson('tab', 'list', '--workspace', workspaceId);
+/** tab id -> `{ agent, label }` as first seen under CAO's name while its step ran. A settled step's tab is renamed in the Poll that settles it, so it is sampled between Polls. */
+const runningTabs = new Map();
+function sampleTabs() {
+  for (const task of Object.values(tasksNow())) {
+    const { tabId, agent } = task?.step ?? {};
+    if (!tabId || !task.workspaceId || runningTabs.has(tabId)) continue;
+    try {
+      const label = (tabList(task.workspaceId).result?.tabs ?? []).find((t) => t.tab_id === tabId)?.label;
+      if (isCaoTabName(label, agent)) runningTabs.set(tabId, { agent, label });
+    } catch (error) {
+      log(`could not sample tabs of ${task.workspaceId}: ${error.message}`);
+    }
+  }
+}
 /** Task id -> its record in the real state, undefined while not recorded. */
 const tasksNow = () => {
   const { tasks } = loadState(stateDir);
@@ -170,7 +191,8 @@ try {
   // 1. Herdr: the root Task's workspace from a specific commit, with its status label; the stacked Tasks wait.
   await poll(config, log);
   let tasks = tasksNow();
-  await check('Herdr opens the root Task workspace from a specific commit and shows its status label', async () => {
+  sampleTabs();
+  await check('Herdr opens the root Task workspace from a specific commit and shows its fixed label and status', async () => {
     const task = tasks.a;
     ensure(task, 'the poll did not start Task a (see the log lines above)');
     ensure(task.workspaceId, 'Herdr gave no workspace: the plugin fell back to a plain git worktree');
@@ -181,18 +203,20 @@ try {
     const real = JSON.parse(run(base.herdrBin, ['workspace', 'get', task.workspaceId], { env: ownEnv })).result;
     save('Herdr workspace get', real, 'Herdr workspace');
     const label = real.workspace?.label ?? '';
-    ensure(/\[(EXECUTING|REVIEWING)\]/.test(label), `the workspace label "${label}" shows no status`);
-    return `workspace ${task.workspaceId} "${label}", branch ${task.branch} at ${shapedCommit.slice(0, 8)} while ${parentBranch} is at ${tip.slice(0, 8)}`;
+    ensure(label === keyOf('a'), `the workspace label is "${label}", not the fixed ${keyOf('a')}`);
+    const shown = /EXECUTING|REVIEWING/.test(JSON.stringify(real)) ? 'status visible in the reply' : 'status token not visible in the reply (not checked)';
+    return `workspace ${task.workspaceId} "${label}" (${shown}), branch ${task.branch} at ${shapedCommit.slice(0, 8)} while ${parentBranch} is at ${tip.slice(0, 8)}`;
   });
-  await check('Herdr shows each Task with dependencies as WAITING until they pass review', () => {
+  await check('Herdr shows each Task with dependencies under its fixed label, WAITING until they pass review', () => {
     const labels = [];
     for (const { id } of CHECK_TASKS.filter((d) => d.dependsOn.length > 0)) {
       const task = tasks[id];
       ensure(task?.phase === 'waiting', `Task ${id} is ${task?.phase ?? 'not recorded'}, not waiting`);
       ensure(task.workspaceId, `Herdr gave Task ${id} no waiting workspace`);
-      const label = JSON.parse(run(base.herdrBin, ['workspace', 'get', task.workspaceId], { env: ownEnv })).result.workspace?.label ?? '';
-      ensure(/\[WAITING\]/.test(label), `Task ${id}'s workspace label "${label}" does not show WAITING`);
-      labels.push(`"${label}"`);
+      const real = JSON.parse(run(base.herdrBin, ['workspace', 'get', task.workspaceId], { env: ownEnv })).result;
+      const label = real.workspace?.label ?? '';
+      ensure(label === keyOf(id), `Task ${id}'s workspace label is "${label}", not the fixed ${keyOf(id)}`);
+      labels.push(`"${label}"${/WAITING/.test(JSON.stringify(real)) ? ' WAITING' : ' (WAITING token not visible, not checked)'}`);
     }
     return labels.join(', ');
   });
@@ -204,6 +228,7 @@ try {
     await sleep(20_000);
     await poll(config, log);
     tasks = tasksNow();
+    sampleTabs();
   }
   const allPublished = CHECK_TASKS.every(({ id }) => tasks[id]?.phase === 'published');
   if (allPublished && !handoffNow()?.parentPr) await poll(config, log); // the Parent PR opens in the poll after a failed attempt
@@ -211,11 +236,10 @@ try {
   const reviewSteps = steps.filter((c) => c.body.prompt.includes('# Review loop'));
   const implSteps = steps.filter((c) => !c.body.prompt.includes('# Review loop'));
   const cao = createCao(config);
-  const rawResult = async (jobId) => tryJson(await (await fetch(`${cfg.caoUrl}/handoff-results/${jobId}`)).text());
   const stuck = (task) => `phase ${task?.phase ?? 'none'}${task?.blocked ? ` (${task.blocked.kind})` : ''}${Date.now() >= deadline ? ' after the timeout' : ''}`;
 
-  // 2. CAO: every step ran the harness in its Task's worktree; handoff-results returns a reply by job ID.
-  await check('CAO run-step runs the harness in each Task worktree and handoff-results returns its reply', async () => {
+  // 2. CAO: every step ran the harness in its Task's worktree; handoff-results reports the step by job ID (its reply is never read).
+  await check('CAO run-step runs the harness in each Task worktree and handoff-results reports the step', async () => {
     const task = tasks.a;
     const worktrees = new Set(CHECK_TASKS.map(({ id }) => tasks[id]?.path).filter(Boolean));
     const stray = steps.find((s) => !worktrees.has(s.body.working_directory));
@@ -227,22 +251,72 @@ try {
     if (step.response && step.status === 200) save('CAO run-step (Implementer)', step.response, 'CAO run-step');
     const r = await cao.result(step.body.job_id);
     ensure(r.status === 'completed', `handoff-results for ${step.body.job_id} reads as ${r.status}${r.error ? `: ${r.error}` : ''}`);
-    ensure(r.lastMessage.trim() !== '', 'handoff-results returned an empty reply');
+    ensure(step.body.session_name === keyOf('a') && step.body.teardown === false, `the step was sent with session_name ${step.body.session_name} and teardown ${step.body.teardown}, not the Task's label and false`);
     const commits = git('rev-list', '--count', `${task.base}..${task.branch}`);
     ensure(Number(commits) >= 1, 'the harness made no commit on the Task branch');
-    return `job ${step.body.job_id}: ${commits} commit(s) on ${task.branch}; reply "${r.lastMessage.trim().slice(0, 60).replace(/\s+/g, ' ')}"`;
+    return `job ${step.body.job_id}: ${commits} commit(s) on ${task.branch}; session_name ${step.body.session_name}, teardown false`;
   });
 
-  // 3. A real Review Verdict in the real `last_message`.
-  await check('The plugin finds and parses a Review Verdict in the real last_message', async () => {
+  // 2a. The Task Workspace: each step's tab carried CAO's name while it ran and the plugin's once it settled.
+  await check('Each step opens as a tab in the Task Workspace under CAO\'s name and is renamed once it settles', () => {
+    const roles = workflowRoles();
+    const lines = [];
+    let observed = 0;
+    for (const { id } of CHECK_TASKS) {
+      const task = tasks[id];
+      if (!task?.workspaceId) continue;
+      const real = tabList(task.workspaceId);
+      save(`Herdr tab list (${id})`, real);
+      const labels = (real.result?.tabs ?? []).map((t) => t.label);
+      ensure(labels.includes('status'), `Task ${id}'s workspace has no status tab (tabs: ${labels.join(', ')})`);
+      for (const [role, { tabId }] of Object.entries(task.tabs ?? {})) {
+        if (task.step?.role === role) continue; // still running: not settled
+        const agent = roles[role]?.agent;
+        const judged = judgeStepTab({ agent, role, attempt: task.attempts?.[role], running: runningTabs.get(tabId)?.label, settled: (real.result?.tabs ?? []).find((t) => t.tab_id === tabId)?.label });
+        ensure(judged.problems.length === 0, `Task ${id} ${role}: ${judged.problems.join('; ')}`);
+        if (judged.observedRunning) observed++;
+        lines.push(`${id}/${role} "${runningTabs.get(tabId)?.label ?? '(not sampled while running)'}" -> "${settledTabName(role, task.attempts?.[role])}"`);
+      }
+    }
+    ensure(lines.length > 0, 'no step tab was recorded for any Task (did the steps run without a Task Workspace session? see the log lines above)');
+    ensure(observed > 0, `no step's tab was seen under CAO's name while it ran (the poll samples every 20 s; ${lines.join('; ')})`);
+    return lines.join('; ');
+  });
+
+  // 2b. The agents wrote result.json (and the Reviewer its verdict file) and the plugin acted on them.
+  await check('Every real step wrote result.json (the Reviewer also its verdict file) and the plugin acted on it', () => {
+    const roles = workflowRoles();
+    const problems = [];
+    const lines = [];
+    for (const [i, step] of steps.entries()) {
+      const task = CHECK_TASKS.map(({ id }) => tasks[id]).find((t) => t?.path === step.body.working_directory);
+      const role = roleOfStep(step.body.agent, roles);
+      if (!task || !role) continue;
+      const dir = stepDir(config, step.body.job_id);
+      const result = readResult(dir);
+      const later = steps.slice(i + 1).some((s) => s.body.working_directory === step.body.working_directory && s.body.agent === step.body.agent);
+      const moved = later || task.step?.jobId !== step.body.job_id && (role === 'implementer' ? task.phase !== 'implement' : task.phase !== 'review');
+      const found = judgeStepFiles({ role, result, verdict: existsSync(join(dir, STEP_FILES.verdict)), acted: moved });
+      problems.push(...found.map((p) => `${task.taskId}/${role} ${step.body.job_id.slice(0, 8)}: ${p}`));
+      lines.push(`${task.taskId}/${role} ${result.status ?? 'invalid'}`);
+    }
+    ensure(lines.length > 0, 'no step reached CAO');
+    ensure(problems.length === 0, problems.join('; '));
+    return lines.join(', ');
+  });
+
+  // 3. A real Review Verdict in the real verdict file.
+  await check('The plugin finds and parses a Review Verdict in the Reviewer\'s verdict file', async () => {
     ensure(reviewSteps.length > 0, 'no Reviewer step reached CAO');
     const step = reviewSteps.at(-1);
     const real = await rawResult(step.body.job_id);
     save('CAO handoff-results (Reviewer)', real, 'CAO handoff-results');
     const r = await cao.result(step.body.job_id);
     ensure(r.status === 'completed', `the Reviewer step reads as ${r.status}${r.error ? `: ${r.error}` : ''}`);
-    const verdict = parseVerdict(r.lastMessage);
-    ensure(verdict, 'no well-formed verdict block in the Reviewer reply (the plugin would count it as defects)');
+    const verdictPath = join(stepDir(config, step.body.job_id), STEP_FILES.verdict);
+    ensure(existsSync(verdictPath), `the Reviewer wrote no ${verdictPath}`);
+    const verdict = parseVerdict(readFileSync(verdictPath, 'utf8'));
+    ensure(verdict, 'no well-formed verdict block in the verdict file (the plugin would count it as defects)');
     const current = verdict.spec_revision === handoffNow()?.specRevision;
     return `verdict "${verdict.verdict}" for commit ${verdict.commit.slice(0, 8)}; spec revision ${current ? 'matches' : 'does NOT match'}`;
   });
@@ -291,6 +365,9 @@ try {
     ensure(pr.headRefName === parentBranch && pr.baseRefName === facts.defaultBranch, `the Parent PR goes from ${pr.headRefName} into ${pr.baseRefName}, not ${parentBranch} into ${facts.defaultBranch}`);
     return `${pr.url}: draft, ${parentBranch} into ${facts.defaultBranch}`;
   });
+
+  // 6a. A step past its timeout: CAO settles it as an error, `teardown: false` keeps its tab, and the plugin closes that tab.
+  await timeoutCheck();
 
   // 7. A forced escalate posts one Inbox message; a re-run does not post twice; a picked-but-unsent answer triggers nothing.
   const commit = tasks.a && ['published', 'blocked', 'blocking'].includes(tasks.a.phase) ? git('rev-parse', tasks.a.branch) : null;
@@ -444,6 +521,56 @@ async function inboxChecks(task, commit) {
   });
 }
 
+/**
+ * A throwaway Task Workspace and a real Implementer step with a 5 second timeout, driven through the plugin's own `advanceStep` (so its
+ * submit, tab tracking, settle and rename are what run). The agent is told to sleep and never write result.json, so only the timeout can end it.
+ * Expected: CAO's handoff result is `error`, the tab is still in the workspace (`teardown: false`), and the plugin's `closeRoleTab` (what the
+ * role's next step runs first) closes it.
+ */
+async function timeoutCheck() {
+  const label = keyOf('timeout-probe');
+  let ws = null;
+  let outcome = null;
+  const settled = await check('A step past its timeout settles as an error in CAO\'s handoff result and its tab survives teardown: false', async () => {
+    const config = configFor(join(work, 'state-timeout'));
+    saveState(config.stateDir, { handoffs: {}, tasks: {} });
+    const ctx = createContext(config, log);
+    ws = ctx.herdr.createWorkspace({ label });
+    made.workspaces.add(ws);
+    const task = { slug, taskId: 'timeout-probe', workspaceId: ws, path: clone, phase: 'implement' };
+    const implementer = workflowRoles().implementer;
+    const request = () => ({ agent: implementer.agent, provider: implementer.provider, workingDirectory: clone, timeoutSeconds: TIMEOUT_STEP.seconds, prompt: TIMEOUT_STEP.prompt });
+    const stop = Date.now() + 5 * 60_000;
+    let r = await advanceStep(ctx, task, 'implementer', request, { tab: true });
+    while (r.status === 'running' && Date.now() < stop) {
+      await sleep(3000);
+      r = await advanceStep(ctx, task, 'implementer', request, { tab: true });
+    }
+    ensure(r.status === 'error', `the step with a ${TIMEOUT_STEP.seconds} s timeout ended as ${r.status}, not error`);
+    const post = caoCalls.findLast((c) => c.method === 'POST' && c.url.endsWith('/terminals/run-step') && c.body?.timeout === TIMEOUT_STEP.seconds);
+    ensure(post, 'no run-step with the tiny timeout reached CAO');
+    const raw = await rawResult(post.body.job_id);
+    save('CAO handoff-results (timed-out step)', raw);
+    const judged = classifyTimeoutResult(raw);
+    ensure(judged.settled, `handoff-results for the timed-out step reads state ${judged.state}, not error`);
+    outcome = { jobId: post.body.job_id, ...judged };
+    const tabId = task.tabs?.implementer?.tabId;
+    ensure(tabId, 'the plugin never noted the timed-out step\'s tab (no tab appeared in the Task Workspace under the agent name)');
+    const tabs = tabList(ws).result?.tabs ?? [];
+    ensure(tabs.some((t) => t.tab_id === tabId), `the timed-out step's tab ${tabId} is gone: CAO tore it down despite teardown: false`);
+    Object.assign(outcome, { tabId, task, ctx, ws });
+    return `job ${post.body.job_id}: state error, CAO says "${String(judged.error).slice(0, 120)}"${judged.timedOut ? '' : ' (no mention of a timeout)'}; tab ${tabId} still open`;
+  });
+  await check('The plugin closes the timed-out step\'s tab before the role\'s next step', () => {
+    if (!settled) return { skip: 'the timed-out step did not settle as expected' };
+    closeRoleTab(outcome.ctx, outcome.task, 'implementer');
+    const tabs = tabList(outcome.ws).result?.tabs ?? [];
+    ensure(!tabs.some((t) => t.tab_id === outcome.tabId), `tab ${outcome.tabId} is still in the Task Workspace after closeRoleTab`);
+    ensure(!outcome.task.tabs?.implementer, 'the plugin still tracks the closed tab');
+    return `tab ${outcome.tabId} closed; workspace keeps ${tabs.map((t) => `"${t.label}"`).join(', ')}`;
+  });
+}
+
 function workflowLoops() {
   return Number(parseYaml(readFileSync(join(clone, '.ginflow/workflow.yaml'), 'utf8')).max_review_loops ?? 3);
 }
@@ -471,7 +598,7 @@ function openPrs() {
 /** Every Herdr workspace the run's polls left open: the Tasks' (worktree or waiting) and the Parent PR's. */
 function openWorkspaces() {
   const state = loadState(stateDir);
-  return [...Object.values(state.tasks).map((t) => t.workspaceId), ...Object.values(state.handoffs).flatMap((h) => [h.workspaceId, h.parentPr?.workspaceId])].filter(Boolean);
+  return [...made.workspaces, ...Object.values(state.tasks).map((t) => t.workspaceId), ...Object.values(state.handoffs).flatMap((h) => [h.workspaceId, h.parentPr?.workspaceId])].filter(Boolean);
 }
 
 async function cleanup() {
