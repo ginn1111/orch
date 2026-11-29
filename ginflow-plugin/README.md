@@ -32,7 +32,7 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | `git.js` | Git adapter | `git`, `show`, `patchIds`, `mergeTree` (conflicts as data), `commitTree` (same inputs, same commit), `push`/`fetch` with the bot's credentials |
 | `state.js` | State | JSON state file, poll lock |
 
-Parent Branch drift lives in `drift.js`: fed to the Reviewer prompt and copied from the verdict into the PR body `{{drift}}` section. Task PR merges are not drift: merge commits, squash commits titled `[{slug}/{task}]`, and (while the task branch exists) commits whose `git patch-id` matches a task branch commit, i.e. rebase merges.
+Drift (GLOSSARY.md) lives in `drift.js`: origin's Parent Branch is fetched, then the list is shown to the Reviewer for context and written from Git into the PR body `{{drift}}` section; the Review Verdict carries no drift. Task PR merges are not drift: merge commits, squash commits titled `[{slug}/{task}]`, and (while the task branch exists) commits whose `git patch-id` matches a task branch commit, i.e. rebase merges.
 
 Drift is never merged into a Task branch by the orchestrator. When a Task collides with drift (a conflict on its PR, or a Parent Branch that breaks after merging it), resolve it explicitly:
 

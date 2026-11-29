@@ -15,7 +15,7 @@ export function implementerRequest(ctx, task) {
   return request(protocol, protocol.workflow.roles.implementer, task, `${protocol.implementPrompt}\n\n# Your Task\n\nID: ${def.id}\nTitle: ${def.title}\n\nAcceptance criteria:\n${list(criteria)}${defects}\n\n# Shaped Spec\n\n${text}`);
 }
 
-/** The Reviewer judges `commit` against the Task's acceptance criteria, on the diff from its base, told about Parent Branch drift. */
+/** The Reviewer judges `commit` against the Task's acceptance criteria, on the diff from its base, told about Drift for context only. */
 export function reviewerRequest(ctx, task, commit) {
   const { handoff, specRevision, def, criteria, protocol } = ctx.specs.ofTask(task);
   const range = `${task.base}...HEAD`;
@@ -26,7 +26,7 @@ export function reviewerRequest(ctx, task, commit) {
     protocol,
     protocol.workflow.roles.reviewer,
     task,
-    `${protocol.reviewPrompt}\n\n# Review loop\n\n${task.loop} of ${protocol.workflow.max_review_loops}\n\n# Task acceptance criteria (check only these)\n\nTask ${def.id}: ${def.title}\n${list(criteria)}\n\n# Diff ${range}\n\n\`\`\`diff\n${diff}\n\`\`\`\n\n# Parent Branch drift (commits made directly to ${handoff.parentBranch} since the shaped commit, not task PR merges; list them in "drift" and never fail the Task for them)\n\n${renderDrift(drift)}\n${verdictInstructions({ commit, specRevision })}`,
+    `${protocol.reviewPrompt}\n\n# Review loop\n\n${task.loop} of ${protocol.workflow.max_review_loops}\n\n# Task acceptance criteria (check only these)\n\nTask ${def.id}: ${def.title}\n${list(criteria)}\n\n# Diff ${range}\n\n\`\`\`diff\n${diff}\n\`\`\`\n\n# Drift (commits made directly to ${handoff.parentBranch} since the shaped commit, not task PR merges; context only, never fail the Task for them)\n\n${renderDrift(drift)}\n${verdictInstructions({ commit, specRevision })}`,
   );
 }
 

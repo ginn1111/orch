@@ -225,6 +225,6 @@ export const implementer = (file = 'src/refresh.js') => (request) => {
 export const reviewer = (verdict = 'pass', overrides = {}) => (request) => {
   const commit = execFileSync('git', ['-C', request.working_directory, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const specRevision = request.prompt.match(/"spec_revision": "([0-9a-f]+)"/)[1];
-  const block = { verdict, commit, spec_revision: specRevision, defects: [], decision_boundaries: [], drift: [], ...overrides };
+  const block = { verdict, commit, spec_revision: specRevision, defects: [], decision_boundaries: [], ...overrides };
   return { state: 'completed', last_message: `Looks fine.\n<<<GINFLOW_VERDICT\n${JSON.stringify(block)}\nGINFLOW_VERDICT>>>` };
 };

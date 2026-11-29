@@ -1,4 +1,4 @@
-// Ticket #10: Parent Branch drift is reported to the Reviewer and the task PR body, and never blocks.
+// Ticket #10: Drift is computed by the plugin, shown to the Reviewer for context, written into the task PR body, and never blocks.
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { createWorld, implementer, reviewer } from '../testkit/world.js';
@@ -13,18 +13,18 @@ afterEach(async () => {
 
 
 describe('Parent Branch drift', () => {
-  it('passes direct Parent Branch commits to the Reviewer, copies the verdict drift into the PR body, and still publishes', async () => {
+  it('passes direct Parent Branch commits to the Reviewer, writes them into the PR body from Git, and still publishes', async () => {
     w.shape();
     w.commit('shape/auth-refresh', 'hotfix.md', 'x\n', 'Hotfix straight on the parent');
     let seen;
     w.cao.queue(implementer(), (req) => {
       seen = req.prompt;
-      return reviewer('pass', { drift: ['Hotfix straight on the parent'] })(req);
+      return reviewer('pass')(req); // the Reviewer echoes nothing back: the PR body must still list the drift
     });
 
     await w.poll();
 
-    assert.match(seen, /Parent Branch drift/);
+    assert.match(seen, /# Drift/);
     assert.match(seen, /Hotfix straight on the parent/);
     const [pr] = w.prs();
     assert.ok(pr, 'a pass with drift still publishes');
@@ -50,7 +50,8 @@ describe('Parent Branch drift', () => {
 
     assert.match(seen, /Direct commit/);
     assert.doesNotMatch(seen, /Other task work|Merge pull request #7/);
-    assert.match(w.prs()[0].body, /None/);
+    assert.match(w.prs()[0].body, /Direct commit/); // from Git, though the Reviewer echoed nothing
+    assert.doesNotMatch(w.prs()[0].body, /Other task work|Merge pull request #7/);
   });
 
   it('does not list a rebase-merged task PR as drift while its branch exists', async () => {

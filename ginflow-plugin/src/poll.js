@@ -3,7 +3,7 @@
 // This module only sequences a poll: a Task's phases are `task-lifecycle.js`, its place on its dependencies `stacker.js`.
 import { advanceStep, createCao, describeStep } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
-import { renderDrift } from './drift.js';
+import { parentBranchDrift, renderDrift } from './drift.js';
 import { applyRequests } from './change.js';
 import { advanceDecision } from './decisions.js';
 import { createGit } from './git.js';
@@ -94,7 +94,7 @@ function publishReviewed(ctx, task, commit, verdict) {
       commit,
       spec_revision: specRevision,
       base: task.base,
-      drift: renderDrift(verdict.drift ?? []),
+      drift: renderDrift(parentBranchDrift(ctx.g, { slug: task.slug, parentBranch: handoff.parentBranch, shapedCommit: handoff.commit })),
     });
     const mergeAfter = target.mergeAfter.length > 0 ? `Merge after: ${target.mergeAfter.join(', ')}\n\n` : '';
     return ctx.publisher.publishTaskPR({ branch: task.branch, base: target.base, title: `[${task.slug}/${def.id}] ${def.title}`, body: `${mergeAfter}${body}` });

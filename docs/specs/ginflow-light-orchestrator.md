@@ -65,8 +65,8 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 27. As a Decision Maker, I want `defects` to send the Task back to the Implementer, up to the configured review-loop cap, so that ordinary mistakes get fixed without me.
 28. As a Decision Maker, I want reaching a Decision Boundary to produce `escalate`, so that agents ask instead of guessing.
 29. As a Decision Maker, I want running out of review loops to produce `loops_exhausted`, so that endless fix loops stop and come to me.
-30. As a Decision Maker, I want the Reviewer to list commits made to the Parent Branch since the shaped commit, other than task PR merges, as Parent Branch drift, so that I can see work nobody reviewed.
-31. As a Decision Maker, I want drift to be reported without blocking anything, and copied into the task PR body, so that I decide what matters.
+30. As a Decision Maker, I want the orchestrator to list commits made to the Parent Branch since the shaped commit, other than task PR merges, as Drift, and show it to the Reviewer for context, so that I can see work nobody reviewed.
+31. As a Decision Maker, I want Drift to be reported without blocking anything, written into the task PR body from Git rather than from the Reviewer's reply, and resolved only by my explicit action, so that I decide what matters.
 
 ### Publishing
 
@@ -216,14 +216,13 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   - the diff `{base}...HEAD`;
   - the Task's acceptance criteria;
   - the review prompt;
-  - the Parent Branch drift: commits on the Parent Branch since the shaped commit that are not task PR merges;
+  - the Drift: commits on the Parent Branch since the shaped commit that are not task PR merges, as context only;
   - the current review loop number.
 - **Review Verdict**: a delimited, machine-readable block in the Reviewer's final reply, which CAO returns as `last_message`. It contains:
   - `verdict`: `pass`, `defects`, `escalate`, or `loops_exhausted`;
   - the commit and the spec revision it judged;
   - the defects found;
-  - the Decision Boundaries hit;
-  - the Parent Branch drift.
+  - the Decision Boundaries hit.
 
   A reply with no parseable block counts as `defects`. The exact block format is chosen during implementation and recorded under **Needs verification** in its PR.
 - **Inbox message for a Blocked Run**:
@@ -296,7 +295,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   - dependent Tasks wait behind a Blocked Run, and an abandoned Task's dependents never start;
   - blocking a published Task removes `ready_to_merge`, holds its dependents, then merges the new reviewed head into them without a force-push and re-reviews them;
   - a dependency PR merge retargets the PRs stacked on it;
-  - Parent Branch drift appears in the task PR body and blocks nothing;
+  - Drift appears in the task PR body even when the Reviewer omits it, and blocks nothing;
   - the Parent PR opens as a draft once, then becomes ready only once the Parent Branch contains every remaining Task's reviewed head, including a stacked Task whose PR was merged into its dependency's branch;
   - no `gh` merge or approve call ever appears.
 - **Prior art:** none. The repository has no code or tests yet.

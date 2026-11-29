@@ -9,7 +9,7 @@ export const verdictInstructions = ({ commit, specRevision }) => `
 End your final reply with exactly one Review Verdict block: the line ${VERDICT_OPEN}, one JSON object, then the line ${VERDICT_CLOSE}.
 
 ${VERDICT_OPEN}
-{"verdict": "pass | defects | escalate", "commit": "${commit}", "spec_revision": "${specRevision}", "defects": [], "decision_boundaries": [], "drift": []}
+{"verdict": "pass | defects | escalate", "commit": "${commit}", "spec_revision": "${specRevision}", "defects": [], "decision_boundaries": []}
 ${VERDICT_CLOSE}
 
 Set "commit" to the output of \`git rev-parse HEAD\` in your working directory and copy "spec_revision" as shown. A verdict for another commit or spec revision is discarded.
@@ -23,7 +23,7 @@ export function parseVerdict(reply) {
     try {
       const v = JSON.parse(json);
       if (v && VERDICTS.includes(v.verdict) && typeof v.commit === 'string' && typeof v.spec_revision === 'string') {
-        return { defects: [], decision_boundaries: [], drift: [], ...v };
+        return { defects: [], decision_boundaries: [], ...v };
       }
     } catch {
       // try the previous block
