@@ -2,7 +2,7 @@
 // process against the mocked seam (fake gh, plannotator, herdr and CAO); only externally visible results are asserted.
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createWorld, implementer, reviewer } from '../testkit/world.js';
+import { createWorld, implementer, reportResult, reviewer } from '../testkit/world.js';
 
 let w;
 beforeEach(async () => {
@@ -14,7 +14,7 @@ afterEach(async () => {
 });
 
 const agents = () => w.cao.requests.map((r) => r.agent.replace('ginflow-', ''));
-const noReply = { state: 'completed', last_message: 'Looks fine to me, nothing to add.' };
+const noVerdict = (request) => reportResult(request); // result.json but no verdict file
 const notifications = () => w.calls('herdr').filter((c) => c.argv[0] === 'notification');
 const nothingOnGitHub = () => {
   assert.deepEqual(w.prs(), []);
@@ -32,20 +32,41 @@ describe('review loop', () => {
     await w.poll();
 
     assert.deepEqual(agents(), ['implementer', 'reviewer', 'implementer', 'reviewer']);
-    assert.match(w.cao.requests[2].prompt, /missing 401 path/);
-    assert.doesNotMatch(w.cao.requests[0].prompt, /missing 401 path/);
-    assert.match(w.cao.requests[1].prompt, /# Review loop\n\n1 of 3/);
-    assert.match(w.cao.requests[3].prompt, /# Review loop\n\n2 of 3/);
+    assert.match(w.cao.requests[2].fullPrompt, /missing 401 path/);
+    assert.doesNotMatch(w.cao.requests[0].fullPrompt, /missing 401 path/);
+    assert.match(w.cao.requests[1].fullPrompt, /# Review loop\n\n1 of 3/);
+    assert.match(w.cao.requests[3].fullPrompt, /# Review loop\n\n2 of 3/);
     assert.equal(w.prs().length, 1);
     assert.deepEqual(w.inboxCalls(), []);
   });
 
-  it('counts a reply with no parseable Review Verdict as defects', async () => {
+  it('counts a missing verdict file as a failed step, retried on the next poll without using a review loop', async () => {
     w.shape();
-    w.cao.queue(implementer(), noReply, nthImplementer(), reviewer('pass'));
+    w.cao.queue(implementer(), noVerdict, reviewer('pass'));
     await w.poll();
-    assert.deepEqual(agents(), ['implementer', 'reviewer', 'implementer', 'reviewer']);
-    assert.match(w.cao.requests[2].prompt, /no parseable Review Verdict/);
+    assert.deepEqual(agents(), ['implementer', 'reviewer']);
+    assert.deepEqual(w.prs(), []);
+    await w.poll();
+    assert.deepEqual(agents(), ['implementer', 'reviewer', 'reviewer']);
+    assert.match(w.cao.requests[2].fullPrompt, /# Review loop\n\n1 of 3/);
+    assert.equal(w.prs().length, 1);
+  });
+
+  it('treats a missing result.json as a failed step, even with a verdict file', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('pass', {}, { skipResult: true }), reviewer('pass'));
+    await w.poll();
+    assert.deepEqual(w.prs(), []);
+    await w.poll();
+    assert.equal(w.prs().length, 1);
+  });
+
+  it('treats status: error in result.json as a failed step', async () => {
+    w.shape();
+    w.cao.queue(implementer('src/refresh.js', { status: 'error', summary: 'tests will not run' }), implementer('src/retry.js'), reviewer('pass'));
+    await w.poll();
+    assert.deepEqual(agents(), ['implementer']);
+    await w.poll();
     assert.equal(w.prs().length, 1);
   });
 
@@ -89,7 +110,7 @@ describe('CAO steps that fail', () => {
     assert.equal(w.prs().length, 1);
   });
 
-  it('starts a step CAO no longer knows again, but never one that is still running', async () => {
+  it('starts a step CAO no longer knows on the next poll, never one that is still running', async () => {
     w.shape();
     w.cao.queue({ state: 'running' }, implementer(), reviewer('pass'));
     await w.poll();
@@ -98,7 +119,11 @@ describe('CAO steps that fail', () => {
 
     w.cao.forget(w.cao.requests[0].job_id); // CAO restarted and lost the job
     await w.poll();
+    assert.equal(w.cao.requests.length, 1); // the 404 poll starts nothing
+
+    await w.poll();
     assert.deepEqual(agents(), ['implementer', 'implementer', 'reviewer']);
+    assert.notEqual(w.cao.requests[0].job_id, w.cao.requests[1].job_id);
     assert.equal(w.prs().length, 1);
   });
 });
@@ -156,7 +181,7 @@ describe('Blocked Run on escalate', () => {
     await w.poll();
     const [workspace] = w.workspaces();
     assert.equal(workspace.tokens.state, 'NEED_DECISION');
-    assert.match(workspace.label, /auth-refresh\/api \[NEED_DECISION\]/);
+    assert.equal(workspace.label, 'auth-refresh/api');
     assert.equal(notifications().length, 1);
     assert.match(notifications()[0].argv.join(' '), /auth-refresh\/api/);
   });

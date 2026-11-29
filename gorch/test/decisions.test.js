@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CHOICES } from '../src/inbox.js';
-import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
+import { createWorld, implementer, reportResult, reviewer, specText } from '../testkit/world.js';
 
 let w;
 beforeEach(async () => {
@@ -20,7 +20,7 @@ const BRANCH = 'feat/auth-refresh/api';
 const SPEC = 'docs/shaped/auth-refresh.md';
 const worktree = () => `${w.dirs.repo}/.worktrees/auth-refresh/api`;
 const agents = () => w.cao.requests.map((r) => r.agent.replace('ginflow-', ''));
-const state = () => w.workspaces().find((ws) => ws.label.startsWith('auth-refresh/api '))?.tokens.state;
+const state = () => w.workspaces().find((ws) => ws.label === 'auth-refresh/api')?.tokens.state;
 const reads = () => w.inboxCalls().filter((c) => c.argv[2] === 'read_thread');
 const noQuestionBlocked = () => w.cao.queue(implementer(), reviewer('escalate', { decision_boundaries: [] })); // the three standard choices
 
@@ -34,7 +34,7 @@ const scribe = ({ edit = (text) => `${text}\n## Decisions\n\n- Refresh tokens do
   }
   execFileSync('git', ['-C', dir, 'add', '-A']);
   execFileSync('git', ['-C', dir, '-c', 'user.name=Scribe', '-c', 'user.email=s@example.com', 'commit', '-q', '-m', 'Record decision']);
-  return { state: 'completed', last_message: 'Recorded.' };
+  return reportResult(request);
 };
 const followupText = (status = 'draft') => `---\nslug: auth-refresh-followup-1\nstatus: ${status}\nfollowup_count: 0\ntasks:\n  - id: rotate\n    title: Rotate refresh tokens\n    acceptance: [AC-1]\n---\n\n# Spec: rotation\n\n## Acceptance criteria\n\n- **AC-1**: Refresh tokens rotate.\n`;
 
@@ -114,7 +114,7 @@ describe('reading the thread', () => {
     w.answer('msg_1', [{ text: 'One hour' }, { text: 'No rotation' }]);
     await w.poll();
     assert.deepEqual(agents(), ['implementer', 'reviewer', 'scribe', 'implementer', 'reviewer']);
-    const scribePrompt = w.cao.requests.find((r) => r.agent === 'ginflow-scribe').prompt;
+    const scribePrompt = w.cao.requests.find((r) => r.agent === 'ginflow-scribe').fullPrompt;
     assert.match(scribePrompt, /Which TTL applies\?[\s\S]*Answer: One hour/);
     assert.match(scribePrompt, /Should tokens rotate\?[\s\S]*Answer: No rotation/);
   });
@@ -152,10 +152,10 @@ describe('clarify or narrow: the Scribe records it in the spec and the Task rest
     assert.deepEqual(agents(), ['implementer', 'reviewer', 'scribe', 'implementer', 'reviewer']);
     const request = w.cao.requests[2];
     assert.equal(request.working_directory, worktree());
-    assert.equal(request.provider, 'claude_code');
-    assert.match(request.prompt, /You are the Scribe/);
-    assert.match(request.prompt, /Narrow the spec/);
-    assert.match(request.prompt, /docs\/shaped\/auth-refresh-followup-1\.md/);
+    assert.equal(request.provider, 'omp');
+    assert.match(request.fullPrompt, /You are the Scribe/);
+    assert.match(request.fullPrompt, /Narrow the spec/);
+    assert.match(request.fullPrompt, /docs\/shaped\/auth-refresh-followup-1\.md/);
     assert.match(w.git('show', `${BRANCH}:${SPEC}`), /Refresh tokens do not rotate/);
     assert.doesNotMatch(w.git('show', 'shape/auth-refresh:' + SPEC), /do not rotate/); // the Parent Branch is untouched until the PR merges
     assert.deepEqual(w.git('log', '--format=%s', '-3', BRANCH).split('\n'), ['Implement task', 'Record decision', 'Implement task']);
@@ -167,8 +167,8 @@ describe('clarify or narrow: the Scribe records it in the spec and the Task rest
 
     const revision = w.git('rev-parse', `${BRANCH}:${SPEC}`);
     assert.notEqual(revision, w.git('rev-parse', `shape/auth-refresh:${SPEC}`));
-    assert.match(w.cao.requests.at(-1).prompt, new RegExp(`"spec_revision": "${revision}"`));
-    assert.match(w.cao.requests[3].prompt, /do not rotate|Refresh tokens do not rotate/); // the Implementer is given the updated spec
+    assert.match(w.cao.requests.at(-1).fullPrompt, new RegExp(`"spec_revision": "${revision}"`));
+    assert.match(w.cao.requests[3].fullPrompt, /do not rotate|Refresh tokens do not rotate/); // the Implementer is given the updated spec
     const [pr] = w.prs();
     assert.equal(pr.head, BRANCH);
     assert.match(pr.body, new RegExp(`Spec revision: \`${revision}\``));
@@ -186,13 +186,42 @@ describe('clarify or narrow: the Scribe records it in the spec and the Task rest
     assert.equal(state(), 'RECONCILING');
 
     const job = w.cao.requests.at(-1).job_id;
-    w.cao.finish(job, scribe()({ working_directory: worktree() }));
+    w.cao.finish(job, scribe()({ ...w.cao.requests.at(-1), working_directory: worktree() }));
     w.cao.queue(implementer('src/narrowed.js'), reviewer('pass'));
     await w.poll();
     await w.poll();
     assert.equal(agents().filter((a) => a === 'scribe').length, 1);
     assert.equal(w.prs().length, 1);
     assert.equal(w.workspaces()[0].tokens.state, 'READY_TO_MERGE');
+  });
+
+  it('runs the Scribe as a tab in the Task\'s own workspace under CAO\'s name, renamed `scribe #1` once it settles', async () => {
+    const tabs = () => w.tabsOf('auth-refresh/api').filter((t) => t.label.startsWith('scribe') || t.label.startsWith('ginflow-scribe'));
+    w.cao.queue({ state: 'running' });
+    await w.poll();
+    const request = w.cao.requests.at(-1);
+    assert.equal(request.session_name, 'auth-refresh/api');
+    assert.equal(request.teardown, false);
+    assert.equal(w.workspaces().length, 1);
+    assert.match(request.prompt, /^GINFLOW_STEP_DIR: \//);
+    assert.match(tabs()[0].label, /^ginflow-scribe-[0-9a-f]{4}$/);
+
+    w.cao.finish(request.job_id, scribe()({ ...request, working_directory: worktree() }));
+    w.cao.queue(implementer('src/narrowed.js'), reviewer('pass'));
+    await w.poll();
+    assert.deepEqual(tabs().map((t) => t.label), ['scribe #1']); // kept after it settled
+    assert.equal(w.workspaces().length, 1);
+  });
+
+  it('closes the previous Scribe tab before the next Scribe step, and every tab when the Task merges', async () => {
+    w.cao.queue({ state: 'error', error_message: 'scribe crashed' });
+    await w.poll();
+    w.cao.queue(scribe(), implementer('src/narrowed.js'), reviewer('pass'));
+    await w.poll();
+    assert.deepEqual(w.stepTabs().map((t) => t.label).filter((l) => /scribe/.test(l)), ['scribe #2']);
+    w.mergeOnGithub(w.prs()[0].number);
+    await w.poll();
+    assert.deepEqual(w.stepTabs(), []);
   });
 
   it('retries a failed Scribe step on a later poll, with the decision still pending', async () => {
@@ -300,7 +329,7 @@ describe('fix it manually', () => {
     assert.deepEqual(agents(), ['implementer', 'reviewer', 'reviewer']); // no Implementer: the human did the work
     const review = w.cao.requests.at(-1);
     assert.equal(review.working_directory, worktree());
-    assert.match(review.prompt, /diff --git a\/src\/fix\.js/);
+    assert.match(review.fullPrompt, /diff --git a\/src\/fix\.js/);
     assert.equal(w.prs().length, 1);
     assert.equal(w.prs()[0].head, BRANCH);
     assert.equal(w.workspaces()[0].tokens.state, 'READY_TO_MERGE');
@@ -348,6 +377,13 @@ describe('abandon', () => {
     assert.deepEqual(w.prs(), []);
   });
 
+  it('closes the agent tabs with the workspace', async () => {
+    await blockedThenAnswered(CHOICES.abandon);
+    assert.ok(w.stepTabs().length > 0);
+    await w.poll();
+    assert.deepEqual(w.stepTabs(), []);
+  });
+
   it('acts once: later polls read nothing and resolve nothing again', async () => {
     await blockedThenAnswered(CHOICES.abandon);
     await w.poll();
@@ -381,14 +417,83 @@ describe('abandon', () => {
     w.shape({ text: stacked() });
     w.cao.queue(implementer(), reviewer('escalate', { decision_boundaries: [] }));
     await w.poll();
-    assert.equal(w.workspaces().find((ws) => ws.label.startsWith('auth-refresh/client')).tokens.state, 'WAITING');
+    assert.equal(w.workspaces().find((ws) => ws.label === 'auth-refresh/client').tokens.state, 'WAITING');
     w.answer('msg_1', [CHOICES.abandon]);
 
     await w.poll();
     await w.poll();
 
-    assert.ok(!w.branches().includes('feat/auth-refresh/client'));
+    assert.equal(w.git('rev-parse', 'feat/auth-refresh/client'), w.git('rev-parse', 'shape/auth-refresh')); // never started: still at the shaped commit
     assert.equal(w.cao.requests.filter((r) => r.working_directory.endsWith('/client')).length, 0);
     assert.deepEqual(w.prs(), []);
+  });
+});
+
+describe('a worker that asks instead of guessing', () => {
+  const asks = (summary = 'Should tokens rotate?') => ({ status: 'question', summary });
+  const posts = () => w.inboxCalls().filter((c) => c.argv[2] === 'send_message');
+  const head = () => execFileSync('git', ['-C', w.dirs.repo, 'rev-parse', BRANCH], { encoding: 'utf8' }).trim();
+
+  it('an Implementer question is a Blocked Run with its summary as the question, posted once, with no review', async () => {
+    w.shape();
+    w.cao.queue(implementer('src/refresh.js', asks()));
+    await w.poll();
+    await w.poll();
+
+    assert.deepEqual(agents(), ['implementer']);
+    assert.equal(state(), 'NEED_DECISION');
+    assert.equal(posts().length, 1);
+    assert.match(posts()[0].stdin.body, /Should tokens rotate\?/);
+    assert.match(posts()[0].stdin.body, /worker/i);
+  });
+
+  it('a Reviewer question blocks instead of acting on its verdict', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('pass', {}, asks('Is the TTL in scope?')));
+    await w.poll();
+    await w.poll();
+
+    assert.deepEqual(agents(), ['implementer', 'reviewer']);
+    assert.equal(state(), 'NEED_DECISION');
+    assert.equal(posts().length, 1);
+    assert.match(posts()[0].stdin.body, /Is the TTL in scope\?/);
+  });
+
+  it('a Reviewer question with no verdict is a Blocked Run, not an error to retry', async () => {
+    w.shape();
+    w.cao.queue(implementer(), (request) => reportResult(request, asks('Is the TTL in scope?')));
+    await w.poll();
+    await w.poll();
+
+    assert.deepEqual(agents(), ['implementer', 'reviewer']);
+    assert.equal(state(), 'NEED_DECISION');
+    assert.equal(posts().length, 1);
+    assert.match(posts()[0].stdin.body, /Is the TTL in scope\?/);
+  });
+
+  it('answering resumes the Task through the Scribe like any Blocked Run', async () => {
+    w.shape();
+    w.cao.queue(implementer('src/refresh.js', asks()));
+    await w.poll();
+    w.answer('msg_1', [CHOICES.narrow]);
+    w.cao.queue(scribe(), implementer('src/ttl.js'), reviewer('pass'));
+    await w.poll();
+
+    assert.deepEqual(agents(), ['implementer', 'scribe', 'implementer', 'reviewer']);
+  });
+
+  it('a Scribe question is a Blocked Run, its commit dropped', async () => {
+    await blockedThenAnswered(CHOICES.narrow);
+    const before = head();
+    w.cao.queue((request) => {
+      scribe()(request);
+      return reportResult(request, asks('Which spec section?'));
+    });
+    await w.poll();
+
+    assert.equal(head(), before);
+    assert.equal(state(), 'NEED_DECISION');
+    assert.equal(posts().length, 2);
+    assert.match(posts()[1].stdin.body, /Which spec section\?/);
   });
 });

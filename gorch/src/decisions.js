@@ -2,7 +2,7 @@
 //   blocked     read_thread each poll from the thread's last cursor; act only when every question of the Blocked Run message is answered AND sent
 //               (open, picked-but-unsent, skipped or closed questions, and replies that answer nothing, trigger nothing).
 //               Acting flips the phase in one saved step, so one answered message is applied at most once.
-//   reconciling the Scribe runs as a CAO step on the Task branch; its commit is checked, then the Task restarts at implementation.
+//   reconciling the Scribe runs as a tab in the Task Workspace (a CAO step in the Task's worktree, never a workspace of its own); its commit is checked, then the Task restarts at implementation.
 //               Whether the answers narrow the work or add scope is the Scribe's call (`.ginflow/prompts/scribe.md`): the plugin
 //               only enforces that the Scribe changes nothing outside `docs/shaped/`, that a Follow-up Spec stays a draft and that the
 //               current spec stays a valid Task Graph. A commit that breaks this is reset; after three, the Task is a Blocked Run (`scribe_failed`).
@@ -18,8 +18,7 @@ import { advanceStep, describeStep } from './cao.js';
 import { BLOCKED_KINDS } from './blocked-run.js';
 import { attemptInbox, CHOICE, CHOICES, DEPENDENCY_ABANDONED_CHOICES, questionState } from './inbox.js';
 import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
-import { openFollowUpWorktree } from './stacker.js';
-import { abandoned, decisionTaken, dependencyDropped, followUpRecorded, manualFixed, scribeDropped, scribeRecorded, scribeWorktreeOpened, taskKey } from './task-lifecycle.js';
+import { abandoned, decisionTaken, dependencyDropped, followUpRecorded, manualFixed, scribeDropped, scribeRecorded, taskKey, workerAsked } from './task-lifecycle.js';
 import { readTaskGraph } from './task-graph.js';
 import { parseFrontmatter } from './yaml.js';
 
@@ -98,9 +97,12 @@ function scribeProblem(ctx, task) {
 }
 
 async function reconcile(ctx, task, scribeRequest) {
-  if (!task.path) scribeWorktreeOpened(ctx, task, openFollowUpWorktree(ctx, task)); // a Task that never started: the Scribe works on its own branch at the shaped commit
-  const r = await advanceStep(ctx, task, 'scribe', () => scribeRequest(ctx, task));
+  const r = await advanceStep(ctx, task, 'scribe', () => scribeRequest(ctx, task), { tab: true });
   if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('scribe', r)}`);
+  if (r.result.status === 'question') {
+    ctx.git.run('-C', task.path, 'reset', '--hard', task.decision.headBefore);
+    return void workerAsked(ctx, task, 'scribe', r.result.summary);
+  }
   const problem = scribeProblem(ctx, task);
   if (!problem) return task.decision.choice === CHOICE.followUp ? followUpRecorded(ctx, task) : scribeRecorded(ctx, task);
   ctx.git.run('-C', task.path, 'reset', '--hard', task.decision.headBefore);

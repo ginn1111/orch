@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gorch plugin: one Poll and a Task's phases</title>
+<style>
+  :root {
+    --bg: #f3f5f8;
+    --surface: #ffffff;
+    --ink: #17202b;
+    --muted: #586476;
+    --line: #8d99a8;
+    --rule: #cfd6df;
+    --zone: #e9eef4;
+    --accent: #2450c8;
+    --accent-soft: #dfe7fb;
+    --decide: #a35f00;
+    --ok: #1f7049;
+    --sans: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+    --mono: "SF Mono", ui-monospace, "Cascadia Mono", Menlo, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e131a; --surface: #161e29; --ink: #e5eaf1; --muted: #97a3b4; --line: #6f7d90;
+      --rule: #2e3b4c; --zone: #121a24; --accent: #84a6ff; --accent-soft: #1c2a4a;
+      --decide: #f0a945; --ok: #62c491; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0e131a; --surface: #161e29; --ink: #e5eaf1; --muted: #97a3b4; --line: #6f7d90;
+    --rule: #2e3b4c; --zone: #121a24; --accent: #84a6ff; --accent-soft: #1c2a4a;
+    --decide: #f0a945; --ok: #62c491; color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f3f5f8; --surface: #ffffff; --ink: #17202b; --muted: #586476; --line: #8d99a8;
+    --rule: #cfd6df; --zone: #e9eef4; --accent: #2450c8; --accent-soft: #dfe7fb;
+    --decide: #a35f00; --ok: #1f7049; color-scheme: light;
+  }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); }
+  .page { max-width: 1600px; margin: 0 auto; padding: 28px 28px 48px; display: grid; gap: 22px; }
+
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
+  .eyebrow { font: 600 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  h1 { margin: 8px 0 6px; font-size: 26px; line-height: 1.2; font-weight: 600; text-wrap: balance; }
+  h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .lede { margin: 0; max-width: 68ch; color: var(--muted); }
+  code { font: 0.86em var(--mono); }
+
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .theme, .reset { flex: none; border: 1px solid var(--rule); background: var(--surface); border-radius: 4px; padding: 6px 12px; font-size: 13px; }
+
+  .layout { display: grid; grid-template-columns: 400px minmax(0, 1fr); gap: 22px; align-items: start; }
+  @media (max-width: 1180px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+
+  /* One Poll */
+  .poll { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 18px; display: grid; gap: 12px; }
+  .poll-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .trigger { margin: 0; font-size: 13px; color: var(--muted); padding: 8px 10px; border: 1px dashed var(--line); border-radius: 4px; }
+  .stages, .stages ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+  .stage {
+    width: 100%; text-align: left; border: 0; background: transparent; border-radius: 4px;
+    padding: 7px 8px 7px 38px; position: relative; display: grid; gap: 2px;
+  }
+  .stage::before {
+    content: attr(data-mark); position: absolute; left: 8px; top: 7px; width: 22px; height: 22px; border-radius: 50%;
+    border: 1px solid var(--line); font: 600 10.5px/20px var(--mono); text-align: center; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .stage .name { font-size: 13.5px; font-weight: 600; line-height: 1.45; }
+  .stage .desc { font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+  .stage:hover { background: var(--zone); }
+  .stage[aria-current="step"] { background: var(--accent-soft); }
+  .stage[aria-current="step"]::before { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+  .stage.inert { cursor: default; }
+  .loop { border-left: 2px solid var(--accent); margin: 4px 0 4px 18px; padding: 4px 0 6px 8px; display: grid; gap: 2px; }
+  .loop-caption { font: 600 10.5px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); padding: 2px 0 2px 10px; }
+  .loop-caption span { display: block; font: 12px/1.45 var(--sans); letter-spacing: 0; text-transform: none; color: var(--muted); }
+  .stages ol.sub { margin-left: 30px; padding-left: 8px; border-left: 1px dashed var(--line); }
+  .hint { margin: 0; font-size: 12px; color: var(--muted); }
+
+  /* Task phases */
+  figure { margin: 0; display: grid; gap: 10px; }
+  .canvas { overflow-x: auto; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; }
+  .canvas svg { display: block; width: 100%; min-width: 940px; height: auto; }
+  figcaption { display: flex; flex-wrap: wrap; gap: 18px; font-size: 12.5px; color: var(--muted); }
+  .key { display: inline-flex; align-items: center; gap: 7px; }
+  .key svg { flex: none; }
+
+  .node .box { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+  .node.end .box { fill: var(--zone); }
+  .node.decide .box { stroke: var(--decide); }
+  .node.publish .box { stroke: var(--ok); }
+  .node .title { font: 600 13px var(--mono); fill: var(--ink); }
+  .node .label { font: 10.5px var(--sans); letter-spacing: .04em; fill: var(--muted); }
+  .start-dot { fill: var(--ink); }
+  .start-text { font: 11px var(--sans); fill: var(--muted); }
+
+  .edge .halo { fill: none; stroke: var(--surface); stroke-width: 7; }
+  .edge .wire { fill: none; stroke: var(--line); stroke-width: 1.4; }
+  .edge text { font: 10.5px var(--sans); fill: var(--muted); paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+  .mk { fill: var(--line); }
+  .mk-on { fill: var(--accent); }
+
+  svg .edge, svg .node { transition: opacity .18s ease; }
+  svg.focus .edge, svg.focus .node { opacity: .2; }
+  svg.focus .edge.on, svg.focus .node.on { opacity: 1; }
+  .edge.on .wire { stroke: var(--accent); stroke-width: 2.4; }
+  .edge.on text { fill: var(--ink); font-weight: 600; }
+  .node.on .box { stroke: var(--accent); stroke-width: 2.2; }
+  @media (prefers-reduced-motion: reduce) { svg .edge, svg .node, .notes li { transition: none; } }
+
+  .notes { display: grid; gap: 8px; }
+  .notes ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px; }
+  .notes li { font-size: 13px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); transition: opacity .18s ease; }
+  .notes li b { font-weight: 600; }
+  .notes.focus li { opacity: .35; }
+  .notes.focus li.on { opacity: 1; border-color: var(--accent); background: var(--accent-soft); }
+
+  details { font-size: 13.5px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  details ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; max-width: 90ch; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <div class="eyebrow">gorch plugin · process and state</div>
+      <h1>One Poll moves every Task as far as it can</h1>
+      <p class="lede">Left: the order of one Poll (<code>gorch/src/poll.js</code>). Right: the phases a Task moves through (<code>task-lifecycle.js</code>). Pick a step of the Poll to light up the transitions it makes.</p>
+    </div>
+    <button class="theme" id="theme" type="button">Dark theme</button>
+  </header>
+
+  <div class="layout">
+    <section class="poll" aria-labelledby="poll-heading">
+      <div class="poll-head">
+        <h2 id="poll-heading">One Poll</h2>
+        <button class="reset" id="reset" type="button">Show all</button>
+      </div>
+      <p class="trigger">Started by the <code>poller</code> pane (<code>watcher.js loop</code>, every <code>pollIntervalSeconds</code>, 90 s by default) or once by the <code>gorch.poll</code> action or a systemd/launchd timer.</p>
+      <ol class="stages" id="stages"></ol>
+      <p class="hint">Arrow keys move between steps once one has focus.</p>
+    </section>
+
+    <div class="right">
+      <figure>
+        <div class="canvas">
+          <svg id="diagram" viewBox="0 0 1130 620" role="img" aria-labelledby="dg-title dg-desc">
+            <title id="dg-title">Task phases</title>
+            <desc id="dg-desc">State diagram of a Task's phases. The main row runs waiting, implement, review, published, merged, with defects looping review back to implement and refresh taking a Task back to implement or review when a dependency was reviewed again. Review can also lead to blocking, which becomes blocked once the Inbox has the Blocked Run; a Human Decision leads to reconciling, manual or abandoning. A text list of every transition follows the diagram.</desc>
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,1 L10,5 L0,9 z"/></marker>
+              <marker id="arr-on" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="mk-on" d="M0,1 L10,5 L0,9 z"/></marker>
+            </defs>
+            <g id="edges"></g>
+            <g id="nodes"></g>
+          </svg>
+        </div>
+        <figcaption>
+          <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="2" fill="none" stroke="currentColor"/></svg>phase; the line under it is the state shown in Herdr tokens</span>
+          <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="2" fill="none" stroke="var(--decide)" stroke-width="1.5"/></svg>waits on a Decision Maker</span>
+          <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="2" fill="none" stroke="var(--ok)" stroke-width="1.5"/></svg>on GitHub, ready_to_merge</span>
+          <span class="key"><svg width="30" height="14" aria-hidden="true"><rect x="1" y="1" width="28" height="12" rx="2" fill="var(--zone)" stroke="currentColor"/></svg>final; workspace closed</span>
+        </figcaption>
+      </figure>
+
+      <section class="notes" id="notes" aria-labelledby="notes-heading">
+        <h2 id="notes-heading">Transitions from many phases, not drawn</h2>
+        <ul id="note-list"></ul>
+      </section>
+    </div>
+  </div>
+
+  <details>
+    <summary>Every drawn transition as text</summary>
+    <ul id="edge-list"></ul>
+  </details>
+</div>
+
+<script>
+(() => {
+  const NS = 'http://www.w3.org/2000/svg';
+
+  // Phases (task-lifecycle.js PHASES); `label` is the state shown in Herdr tokens.
+  const nodes = {
+    waiting:     { x: 40,  y: 130, w: 130, label: 'WAITING' },
+    implement:   { x: 250, y: 130, w: 130, label: 'EXECUTING' },
+    review:      { x: 500, y: 130, w: 130, label: 'REVIEWING' },
+    published:   { x: 730, y: 130, w: 140, label: 'READY_TO_MERGE', kind: 'publish' },
+    merged:      { x: 970, y: 130, w: 130, label: 'workspace closed', kind: 'end' },
+    refresh:     { x: 360, y: 20,  w: 170, label: 'REVIEWING' },
+    blocking:    { x: 500, y: 330, w: 130, label: 'REVIEWING' },
+    blocked:     { x: 730, y: 330, w: 140, label: 'NEED_DECISION', kind: 'decide' },
+    abandoned:   { x: 970, y: 330, w: 130, label: 'workspace closed', kind: 'end' },
+    reconciling: { x: 500, y: 500, w: 130, label: 'RECONCILING', kind: 'decide' },
+    manual:      { x: 730, y: 500, w: 140, label: 'RECONCILING', kind: 'decide' },
+    abandoning:  { x: 960, y: 500, w: 140, label: 'RECONCILING', kind: 'decide' },
+  };
+  const H = 50;
+
+  const edges = {
+    startWaiting:  { from: null, to: 'waiting', d: 'M105,66 V128', label: [[115, 98, 'a dependency', 'start'], [115, 111, 'not reviewed yet', 'start']], text: 'starts waiting while a dependency has not passed review' },
+    startImpl:     { from: null, to: 'implement', d: 'M111,60 H270 V128', label: [[190, 52, 'no dependency pending']], text: 'starts at once on its dependencies\' reviewed heads (or the shaped commit) when none is pending' },
+    waitingImpl:   { from: 'waiting', to: 'implement', d: 'M170,155 H248', label: [[209, 178, 'dependencies'], [209, 191, 'passed review']], text: 'every dependency passed review: branch, worktree and workspace are created' },
+    implReview:    { from: 'implement', to: 'review', d: 'M380,145 H498', label: [[439, 137, 'Implementer done']], text: 'the Implementer\'s CAO step completed' },
+    reviewImpl:    { from: 'review', to: 'implement', d: 'M500,167 H382', label: [[441, 184, 'defects,'], [441, 197, 'loops left']], text: 'verdict defects with review loops left: back to the Implementer, in the same Poll' },
+    reviewPub:     { from: 'review', to: 'published', d: 'M630,155 H728', label: [[679, 147, 'pass'], [679, 175, 'push · PR']], text: 'verdict pass for this commit and spec revision: push, open or update the PR, label ready_to_merge' },
+    pubMerged:     { from: 'published', to: 'merged', d: 'M870,155 H968', label: [[919, 147, 'PR merged'], [919, 175, 'by a human']], text: 'a human merged the PR; cleanup follows' },
+    pubRefresh:    { from: 'published', to: 'refresh', d: 'M800,128 V45 H532', label: [[665, 37, 'a dependency was reviewed again']], text: 'a dependency was reviewed again (also from implement or review)' },
+    refreshImpl:   { from: 'refresh', to: 'implement', d: 'M370,72 V128', label: [[445, 100, 'heads merged,'], [445, 113, 'resume']], text: 'the dependencies\' reviewed heads are merged in: resume implementing' },
+    refreshReview: { from: 'refresh', to: 'review', d: 'M520,72 V128', label: [], text: 'the dependencies\' reviewed heads are merged in: resume reviewing (a published Task is reviewed again from loop 1)' },
+    reviewBlocking:{ from: 'review', to: 'blocking', d: 'M565,182 V328', label: [[575, 255, 'escalate · loops', 'start'], [575, 268, 'exhausted · conflict', 'start']], text: 'verdict escalate or loops exhausted, or what humans merged into the published branch conflicts: a Blocked Run' },
+    blockingBlocked:{ from: 'blocking', to: 'blocked', d: 'M630,355 H728', label: [[679, 347, 'Inbox took it']], text: 'the Inbox accepted the Blocked Run; Herdr raises a notification' },
+    blockedRecon:  { from: 'blocked', to: 'reconciling', d: 'M770,382 V440 H590 V498', label: [[680, 432, 'narrow · follow-up']], text: 'the answer narrows the spec, or defers work to a Follow-up Spec: the Scribe runs' },
+    blockedManual: { from: 'blocked', to: 'manual', d: 'M800,382 V498', label: [[810, 475, 'fix manually', 'start']], text: 'the answer is Fix it manually: a human works in the worktree' },
+    blockedAband:  { from: 'blocked', to: 'abandoning', d: 'M830,382 V440 H1000 V498', label: [[960, 432, 'abandon']], text: 'the answer is Abandon' },
+    reconImpl:     { from: 'reconciling', to: 'implement', d: 'M500,525 H315 V182', label: [[325, 300, 'decision recorded', 'start'], [325, 313, 'in the spec', 'start']], text: 'the Scribe recorded the Human Decision in the spec: restart at implementation, fresh review loop' },
+    reconBlocking: { from: 'reconciling', to: 'blocking', d: 'M540,498 V382', label: [[530, 435, 'Scribe failed', 'end'], [530, 448, '3 times', 'end']], text: 'the Scribe\'s commit was dropped three times: a new Blocked Run' },
+    reconAband:    { from: 'reconciling', to: 'abandoning', d: 'M565,552 V600 H1030 V552', label: [[800, 593, 'Follow-up Spec drafted']], text: 'the Scribe drafted the Follow-up Spec: the Task is abandoned, its branch kept' },
+    manualReview:  { from: 'manual', to: 'review', d: 'M870,525 H910 V220 H600 V182', label: [[755, 212, 'human committed a fix']], text: 'a new commit on the Task branch: the Review Gate runs again' },
+    abandAbandoned:{ from: 'abandoning', to: 'abandoned', d: 'M1030,498 V382', label: [[1040, 445, 'cleaned', 'start'], [1040, 458, 'up', 'start']], text: 'thread resolved, worktree removed, workspace closed, unpublished branch deleted' },
+  };
+
+  const notes = {
+    held:         '<b>Held:</b> a stacked Task (<code>implement</code>, <code>review</code>, <code>refresh</code>, <code>published</code>) whose dependency is not reviewed shows WAITING and runs nothing. Its phase is kept.',
+    conflict:     '<b>Dependency heads conflict</b> when merged, at start or in <code>refresh</code>: → <code>blocking</code>.',
+    abandonedDep: '<b>Dependency abandoned:</b> <code>waiting</code> or a stacked phase → <code>blocking</code>, asking to abandon too, drop the dependency, or write a Follow-up Spec.',
+    drop:         '<b>Drop dependency</b> (that answer): <code>blocked</code> → <code>waiting</code> if never started, else back to <code>implement</code> or <code>review</code>, through <code>refresh</code>.',
+    block:        '<b>Block action:</b> <code>published</code> → <code>blocking</code> (change requested); ready_to_merge is removed first.',
+    rerun:        '<b>Re-run action:</b> any started phase except <code>abandoning</code>, <code>merged</code>, <code>abandoned</code> → <code>implement</code>, fresh review loop.',
+  };
+
+  const advance = ['pubMerged', 'pubRefresh', 'refreshImpl', 'refreshReview', 'blockedRecon', 'blockedManual', 'blockedAband', 'reconImpl', 'reconBlocking', 'reconAband', 'manualReview', 'abandAbandoned', 'implReview', 'reviewPub', 'reviewImpl', 'reviewBlocking', 'blockingBlocked'];
+
+  // The order of poll(): `edges`/`nodes`/`notes` are what the step can change.
+  const stages = [
+    { id: 'lock', name: 'Take the poll lock', desc: 'Another Poll holds it: log "another poll is running; skipping" and exit. Nothing is observed, so that run is not a Poll.' },
+    { id: 'load', name: 'Load state', desc: 'Read state.json, which holds only what Git, CAO, the Inbox and GitHub cannot tell, and connect to them and to Herdr.' },
+    { id: 'handoff', name: 'Hand off shaped commits', desc: 'Each new status: shaped commit is recorded once. Shaped on the default branch, or an invalid Task Graph: rejected, nothing starts.' },
+    { id: 'reject', name: 'Show rejections', desc: 'A Herdr notification and a fixed-label `· rejected` workspace whose status pane carries the reason and remedy, until shown once.' },
+    { id: 'requests', name: 'Apply requests', desc: 'The block and rerun actions only append to requests.jsonl; the Poll applies them. One that fails goes back in the queue.', notes: ['block', 'rerun'] },
+    { loop: true, caption: 'Task loop', note: 'Repeats until every Task that is not waiting has been advanced once. A Task that starts because its dependency just passed review is advanced in this same Poll.', stages: [
+      { id: 'start', name: 'Start Tasks', desc: 'Dependencies passed review: branch, worktree and Herdr workspace, stacked on their reviewed heads. Otherwise recorded waiting.', edges: ['startWaiting', 'startImpl', 'waitingImpl'], notes: ['conflict'] },
+      { id: 'blockdeps', name: 'Block dependents of abandoned Tasks', desc: 'A Task directly stacked on an abandoned one becomes a Blocked Run asking how to go on.', notes: ['abandonedDep'] },
+      { id: 'advance', name: 'Advance each Task', desc: 'In this order, as far as it can go. One Task\'s error is logged and retried next Poll; the others go on.', edges: advance, notes: ['held', 'conflict', 'drop'], sub: [
+        { id: 'merge', name: 'Merged?', desc: 'A published Task whose PR a human merged becomes merged.', edges: ['pubMerged'] },
+        { id: 'cleanup', name: 'Clean up after merge', desc: 'Retarget PRs stacked on it, remove the worktree, close the workspace, resolve the Inbox thread. Each step runs once; then stop.', nodes: ['merged'] },
+        { id: 'follow', name: 'Follow dependencies', desc: 'A dependency not reviewed: held, stop. One reviewed again: merge its new head (refresh), then resume.', edges: ['pubRefresh', 'refreshImpl', 'refreshReview'], notes: ['held', 'conflict'] },
+        { id: 'decide', name: 'Blocked Run and Human Decision', desc: 'Read the Inbox thread; once every question is answered and sent, apply it: the Scribe records it, a human fixes it, or the Task is abandoned.', edges: ['blockedRecon', 'blockedManual', 'blockedAband', 'reconImpl', 'reconBlocking', 'reconAband', 'manualReview', 'abandAbandoned'], notes: ['drop'] },
+        { id: 'implement', name: 'Implementer step', desc: 'Submit or collect the CAO step. Still running: stop until the next Poll. A running step is never started twice.', edges: ['implReview'] },
+        { id: 'review', name: 'Reviewer step and verdict', desc: 'pass: push and open or update the PR. defects: back to the Implementer in this Poll, up to max_review_loops. escalate or loops exhausted: Blocked Run.', edges: ['reviewPub', 'reviewImpl', 'reviewBlocking'] },
+        { id: 'post', name: 'Post the Blocked Run', desc: 'Send it to the Inbox under its idempotency key. Unreachable: nothing changes, retried next Poll.', edges: ['blockingBlocked'] },
+      ] },
+    ] },
+    { id: 'report', name: 'Report Task states', desc: 'Each Task\'s Herdr state tokens and status pane, once per change of state.', nodes: Object.keys(nodes) },
+    { id: 'parent', name: 'Parent PR', desc: 'Per spec: a draft once every remaining Task passed review; ready for review once the Parent Branch holds every reviewed head.' },
+    { id: 'unlock', name: 'Release the lock', desc: 'Always, even when a step threw.' },
+  ];
+
+  // ---- SVG ----
+  const svg = document.getElementById('diagram');
+  const el = (tag, attrs = {}, parent) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+  const text = (parent, x, y, cls, str, anchor) => {
+    const t = el('text', { x, y }, parent);
+    if (cls) t.setAttribute('class', cls);
+    if (anchor) t.setAttribute('text-anchor', anchor);
+    t.textContent = str;
+    return t;
+  };
+
+  const ge = document.getElementById('edges');
+  el('circle', { class: 'start-dot', cx: 105, cy: 60, r: 6 }, ge);
+  text(ge, 93, 64, 'start-text', 'Task Graph', 'end');
+
+  const edgeEls = {};
+  for (const [id, e] of Object.entries(edges)) {
+    const g = el('g', { class: 'edge' }, ge);
+    edgeEls[id] = g;
+    el('path', { class: 'halo', d: e.d }, g);
+    el('path', { class: 'wire', d: e.d, 'marker-end': 'url(#arr)' }, g);
+    for (const [x, y, s, anchor] of e.label) text(g, x, y, '', s, anchor || 'middle');
+  }
+
+  const gn = document.getElementById('nodes');
+  const nodeEls = {};
+  for (const [id, n] of Object.entries(nodes)) {
+    const g = el('g', { class: `node ${n.kind || ''}` }, gn);
+    nodeEls[id] = g;
+    const h = id === 'refresh' ? 52 : H;
+    el('rect', { class: 'box', x: n.x, y: n.y, width: n.w, height: h, rx: 4 }, g);
+    const cx = n.x + n.w / 2;
+    text(g, cx, n.y + 21, 'title', id, 'middle');
+    text(g, cx, n.y + 38, 'label', n.label, 'middle');
+  }
+
+  // ---- notes and text alternative ----
+  const noteList = document.getElementById('note-list');
+  const noteEls = {};
+  for (const [id, html] of Object.entries(notes)) {
+    const li = document.createElement('li');
+    li.innerHTML = html;
+    noteList.appendChild(li);
+    noteEls[id] = li;
+  }
+  const edgeList = document.getElementById('edge-list');
+  for (const e of Object.values(edges)) {
+    const li = document.createElement('li');
+    li.innerHTML = `${e.from ? `<code>${e.from}</code>` : 'new Task'} → <code>${e.to}</code>: ${e.text}.`;
+    edgeList.appendChild(li);
+  }
+
+  // ---- Poll steps ----
+  const stagesEl = document.getElementById('stages');
+  const buttons = [];
+  let current = null;
+
+  function stageButton(s, mark) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'stage';
+    b.dataset.mark = mark;
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = s.name;
+    const desc = document.createElement('span');
+    desc.className = 'desc';
+    desc.textContent = s.desc;
+    b.append(name, desc);
+    b.addEventListener('click', () => select(s, b));
+    buttons.push(b);
+    return b;
+  }
+
+  let n = 0;
+  for (const s of stages) {
+    const li = document.createElement('li');
+    if (s.loop) {
+      const box = document.createElement('div');
+      box.className = 'loop';
+      const cap = document.createElement('div');
+      cap.className = 'loop-caption';
+      cap.textContent = s.caption;
+      const span = document.createElement('span');
+      span.textContent = s.note;
+      cap.appendChild(span);
+      const ol = document.createElement('ol');
+      ol.className = 'stages';
+      for (const t of s.stages) {
+        const tli = document.createElement('li');
+        tli.appendChild(stageButton(t, String(++n)));
+        if (t.sub) {
+          const sub = document.createElement('ol');
+          sub.className = 'sub';
+          t.sub.forEach((u, i) => {
+            const uli = document.createElement('li');
+            uli.appendChild(stageButton(u, String.fromCharCode(97 + i)));
+            sub.appendChild(uli);
+          });
+          tli.appendChild(sub);
+        }
+        ol.appendChild(tli);
+      }
+      box.append(cap, ol);
+      li.appendChild(box);
+    } else {
+      li.appendChild(stageButton(s, String(++n)));
+    }
+    stagesEl.appendChild(li);
+  }
+
+  const setMarker = (g, on) => g.querySelector('.wire').setAttribute('marker-end', on ? 'url(#arr-on)' : 'url(#arr)');
+
+  function paint() {
+    const s = current?.stage;
+    const onE = new Set(s?.edges || []);
+    const onN = new Set(s?.nodes || []);
+    for (const id of onE) { onN.add(edges[id].to); if (edges[id].from) onN.add(edges[id].from); }
+    const onNotes = new Set(s?.notes || []);
+    svg.classList.toggle('focus', Boolean(s));
+    for (const [id, g] of Object.entries(edgeEls)) { g.classList.toggle('on', onE.has(id)); setMarker(g, onE.has(id)); }
+    for (const [id, g] of Object.entries(nodeEls)) g.classList.toggle('on', onN.has(id));
+    document.getElementById('notes').classList.toggle('focus', Boolean(s));
+    for (const [id, li] of Object.entries(noteEls)) li.classList.toggle('on', onNotes.has(id));
+    for (const b of buttons) {
+      if (current && b === current.button) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+    }
+  }
+
+  function select(stage, button) {
+    current = current?.button === button ? null : { stage, button };
+    paint();
+  }
+
+  document.getElementById('reset').addEventListener('click', () => { current = null; paint(); });
+  stagesEl.addEventListener('keydown', ev => {
+    const i = buttons.indexOf(document.activeElement);
+    if (i < 0) return;
+    const step = ev.key === 'ArrowDown' || ev.key === 'ArrowRight' ? 1 : ev.key === 'ArrowUp' || ev.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    ev.preventDefault();
+    buttons[Math.min(buttons.length - 1, Math.max(0, i + step))].focus();
+  });
+
+  // Theme toggle: the attribute overrides the OS preference both ways.
+  const root = document.documentElement;
+  const themeBtn = document.getElementById('theme');
+  const isDark = () => root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  const label = () => { themeBtn.textContent = isDark() ? 'Light theme' : 'Dark theme'; };
+  themeBtn.addEventListener('click', () => { root.dataset.theme = isDark() ? 'light' : 'dark'; label(); });
+  label();
+
+  paint();
+})();
+</script>
+</body>
+</html>

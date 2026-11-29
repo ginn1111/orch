@@ -1,20 +1,28 @@
-// Pure parts of the integration check (`bin/integration-check.js`): argument parsing, prerequisite checks, the default-branch rules
-// verdict, response-shape comparison against the unit-test mocks, Inbox question states, and the pass/fail report.
+// Pure parts of the integration check (`bin/integration-check.js`): argument parsing, prerequisite checks, the throwaway Task Graph, the
+// default-branch rules verdict, response-shape comparison against the unit-test mocks, Inbox question states, the Task Workspace tab
+// and step-file judgements, and the pass/fail report.
 // Nothing here touches a real tool; the script passes in what it read. Never part of CI: the script itself needs logged-in
 // harnesses, the Inbox turned on, a bot token and model credits.
 import { InboxRefused, InboxUnreachable, questionState } from './inbox.js';
 
 export const USAGE = `Ginflow integration check: runs the plugin against the real CAO, Plannotator Inbox, Herdr and a sandbox GitHub repository.
 Run it by hand on your own machine. It needs logged-in harnesses, the Inbox turned on, a bot token and model credits; it is never part of CI.
+It shapes a four-Task diamond (a; b and c each stacked on a; d on b and c), pushes every Task branch and its PR to the sandbox, and opens
+the draft Parent PR. Four real Implementer and Reviewer runs, plus one deliberately timed-out step.
+
+What it checks besides the PR flow (Task Workspace):
+  - each step's tab appears in the Task's Herdr workspace under CAO's name (\`{agent}-{4 hex}\`) and is renamed \`{role} #{attempt}\` once the step settles;
+  - the real Implementer and Reviewer write result.json (and the Reviewer its verdict file) in the step directory, and the plugin acts on them;
+  - a step given a 5 second timeout settles as an error in CAO's handoff result, its tab survives (\`teardown: false\`), and the plugin then closes it.
 
 Usage: node gorch/bin/integration-check.js [options]
 
 Options:
   --prereqs-only        check the prerequisites, print the result and stop (starts nothing, creates nothing)
-  --keep                keep the throwaway branches, worktrees, workspace, Inbox thread and PR for inspection
+  --keep                keep the throwaway branches, worktrees, workspaces, Inbox thread and PRs for inspection
   --no-prompt           do not ask you to pick and send an Inbox answer; those two checks are skipped
   --out <dir>           where to save the real tools' responses (default: a temp directory, printed at the end)
-  --timeout <minutes>   how long to wait for the Task to be reviewed and published (default 60)
+  --timeout <minutes>   how long to wait for every Task to be reviewed and published (default 120)
   --help                this text
 
 Environment (the plugin's own, plus the sandbox):
@@ -23,11 +31,14 @@ Environment (the plugin's own, plus the sandbox):
   GINFLOW_BOT_LOGIN     the bot's login, when you want it checked (optional)
   GINFLOW_CAO_URL       cao-server (default http://localhost:9889)
   GINFLOW_INBOX_COMMAND the Inbox command (default: the local \`plannotator\`; the check never touches a VPS)
+Prerequisites it reads itself: CAO's \`terminal.backend = herdr\` and \`terminal.herdr_session = default\` (through \`cao config get\`; printed as a
+manual prerequisite when the \`cao\` command cannot read them). After changing them, restart \`cao-server\` only when no Task is EXECUTING or
+REVIEWING: a restart loses a step in progress.
 Your own \`gh\` login (not the bot's) reads the default branch's rules. The script never attempts a merge.
 `;
 
 export function parseArgs(argv) {
-  const args = { help: false, prereqsOnly: false, keep: false, prompt: true, out: null, timeoutMinutes: 60 };
+  const args = { help: false, prereqsOnly: false, keep: false, prompt: true, out: null, timeoutMinutes: 120 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') args.help = true;
@@ -51,15 +62,18 @@ const fail = (message) => {
 
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WRITE_ROLES = new Set(['WRITE', 'MAINTAIN', 'ADMIN']);
+/** What the plugin writes: branch pushes, pull requests, the `ready_to_merge` label. */
+const APP_WRITE_PERMISSIONS = ['contents', 'pull_requests', 'issues'];
 
 /**
  * Check every prerequisite and collect what is missing, so the operator fixes them in one go.
  * `io`: `fetch(url)` (rejects when unreachable), `run(cmd, args, { token })` (stdout; throws on failure; `token: true` runs with the bot's
- * token, `false` with the operator's own `gh` login), `inboxCall(action, payload)` (the plugin's Inbox bridge).
- * @returns {Promise<{ missing: { name: string, message: string }[], facts: object }>}
+ * token, `false` with the operator's own `gh` login; `run('cao', ['config', 'get', key])` reads CAO's settings), `inboxCall(action, payload)` (the plugin's Inbox bridge).
+ * @returns {Promise<{ missing: { name: string, message: string }[], manual: string[], facts: object }>} `manual`: prerequisites the check could not read.
  */
 export async function checkPrerequisites(cfg, io) {
   const missing = [];
+  const manual = [];
   const facts = {};
   const need = (name, message) => missing.push({ name, message });
 
@@ -68,6 +82,18 @@ export async function checkPrerequisites(cfg, io) {
   } catch (error) {
     need('cao-server', `cao-server is not reachable at ${cfg.caoUrl} (${error.message}). Start it, or set GINFLOW_CAO_URL.`);
   }
+
+  const unread = [];
+  for (const [key, want, fact] of CAO_SETTINGS) {
+    try {
+      const value = parseCaoSetting(io.run('cao', ['config', 'get', key]));
+      facts[fact] = value;
+      if (value !== want) need('CAO settings', `CAO has ${key} = ${value ?? 'nothing readable'}, the Task Workspace needs ${want}. Run \`cao config set ${key} ${want}\`, then restart cao-server when no Task is EXECUTING or REVIEWING.`);
+    } catch (error) {
+      unread.push(`${key} = ${want}`);
+    }
+  }
+  if (unread.length > 0) manual.push(`could not read CAO's settings with the \`cao\` command; confirm by hand (\`cao config get <key>\`) that ${unread.join(' and ')}, and that cao-server was restarted after setting them.`);
 
   try {
     const out = io.run('herdr', ['status', 'server']);
@@ -109,12 +135,33 @@ export async function checkPrerequisites(cfg, io) {
       const repo = JSON.parse(io.run('gh', ['repo', 'view', cfg.sandboxRepo, '--json', 'nameWithOwner,defaultBranchRef,viewerPermission'], { token: true }));
       facts.defaultBranch = repo.defaultBranchRef?.name;
       if (!facts.defaultBranch) need('sandbox repository', `${cfg.sandboxRepo} has no default branch yet; push one commit to it first.`);
-      if (!WRITE_ROLES.has(repo.viewerPermission)) need('sandbox repository', `the bot has ${repo.viewerPermission ?? 'no'} permission on ${cfg.sandboxRepo}; it needs write.`);
+      if (cfg.appPermissions) {
+        // An installation token has no repository role (`viewerPermission` is empty): the permissions GitHub granted the token are the answer.
+        const short = APP_WRITE_PERMISSIONS.filter((p) => cfg.appPermissions[p] !== 'write' && cfg.appPermissions[p] !== 'admin');
+        if (short.length > 0) need('sandbox repository', `the GitHub App's installation on ${cfg.sandboxRepo} lacks write for ${short.join(', ')}; grant it in the App's Permissions & events, then accept the change on the installation.`);
+      } else if (!WRITE_ROLES.has(repo.viewerPermission)) need('sandbox repository', `the bot has ${repo.viewerPermission ?? 'no'} permission on ${cfg.sandboxRepo}; it needs write.`);
     } catch (error) {
       need('sandbox repository', `the bot cannot read ${cfg.sandboxRepo} (${collapseWhitespace(error.message)}).`);
     }
   }
-  return { missing, facts };
+  return { missing, manual, facts };
+}
+
+/** The settings of CAO the Task Workspace depends on: key, required value, and the name of the fact it is reported as. */
+const CAO_SETTINGS = [
+  ['terminal.backend', 'herdr', 'caoBackend'],
+  ['terminal.herdr_session', 'default', 'caoHerdrSession'],
+];
+
+/** A value printed by `cao config get` (JSON: `"herdr"`), or the bare text; undefined when empty. */
+export function parseCaoSetting(out) {
+  const text = String(out).trim();
+  try {
+    const value = JSON.parse(text);
+    return typeof value === 'string' ? value : value === null ? undefined : String(value);
+  } catch {
+    return text || undefined;
+  }
 }
 
 const collapseWhitespace = (text) => String(text).replace(/\s+/g, ' ').trim();
@@ -146,6 +193,38 @@ export function evaluateRules(rules, rulesets) {
   }
   if (bypassActors.length > 0) problems.push(`bypass actors exist: ${bypassActors.join('; ')}`);
   return { problems, facts: { approvals, lastPushApproval, bypassActors } };
+}
+
+// ---- the throwaway Task Graph ----------------------------------------------------------------------------------------
+
+/**
+ * The diamond the check shapes: `a` at the shaped commit, `b` and `c` each stacked on `a` (their PRs target `a`'s branch), `d` on both
+ * (its branch merges their reviewed heads; its PR targets the Parent Branch). Each Task writes its own file, so the heads never conflict.
+ */
+export const CHECK_TASKS = [
+  { id: 'a', title: 'Add the integration check file', dependsOn: [], criterion: 'AC-1', text: 'The file INTEGRATION_CHECK.md exists at the repository root and contains the line "ginflow integration check".' },
+  { id: 'b', title: 'Add the first stacked note', dependsOn: ['a'], criterion: 'AC-2', text: 'The file integration-check/b.md exists and contains the line "stacked on a".' },
+  { id: 'c', title: 'Add the second stacked note', dependsOn: ['a'], criterion: 'AC-3', text: 'The file integration-check/c.md exists and contains the line "stacked on a".' },
+  { id: 'd', title: 'Add the joined note', dependsOn: ['b', 'c'], criterion: 'AC-4', text: 'The file integration-check/d.md exists and contains the line "joined b and c".' },
+];
+
+/** The Shaped Spec of `CHECK_TASKS` under `slug`. */
+export function checkSpecText(slug) {
+  const tasks = CHECK_TASKS.map(({ id, title, dependsOn, criterion }) => `  - id: ${id}\n    title: ${title}\n${dependsOn.length > 0 ? `    depends_on: [${dependsOn.join(', ')}]\n` : ''}    acceptance: [${criterion}]`);
+  const criteria = CHECK_TASKS.map(({ criterion, text }) => `- **${criterion}**: ${text} Change no other file. Commit it.`);
+  return `---\nslug: ${slug}\nstatus: shaped\nfollowup_count: 0\ntasks:\n${tasks.join('\n')}\n---\n\n# Spec: integration check\n\n## Acceptance criteria\n\n${criteria.join('\n')}\n`;
+}
+
+const STUCK = new Set(['blocking', 'blocked']);
+
+/**
+ * Nothing more happens without a human: every Task is published, a Blocked Run, or waiting behind one (directly or further up the graph).
+ * `phases`: Task id -> its phase, undefined while not recorded.
+ */
+export function graphSettled(defs, phases) {
+  const byId = new Map(defs.map((d) => [d.id, d]));
+  const stuck = (id) => STUCK.has(phases[id]) || (phases[id] === 'waiting' && byId.get(id).dependsOn.some(stuck));
+  return defs.every(({ id }) => phases[id] === 'published' || stuck(id));
 }
 
 // ---- real responses against the unit-test mocks ---------------------------------------------------------------------
@@ -198,6 +277,60 @@ export function diffShapes(mockSample, real) {
 
 export const describeDiff = (d) =>
   d.kind === 'missing' ? `the mock returns ${d.path}, the real reply has none` : d.kind === 'type' ? `${d.path} is ${d.real} in the real reply, ${d.mock} in the mock` : `the real reply has ${d.path}, the mock has none`;
+
+// ---- Task Workspace: tabs, step files, the timed-out step -------------------------------------------------------------
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** CAO's name for a running step's tab: `{agent}-{4 hex}`. */
+export const isCaoTabName = (label, agent) => new RegExp(`^${escapeRegExp(agent)}-[0-9a-f]{4}$`).test(label ?? '');
+
+/** The plugin's name for a settled step's tab. */
+export const settledTabName = (role, attempt) => `${role} #${attempt}`;
+
+/**
+ * Judge one step's tab from what the check saw: `running` is its label sampled while the step ran (undefined when never seen), `settled` its
+ * label after the step settled (undefined when the tab is gone). A step that finished between two samples is not a failure, so a missing
+ * running sample is reported as `observedRunning: false` for the caller to weigh across steps.
+ * @returns {{ problems: string[], observedRunning: boolean }}
+ */
+export function judgeStepTab({ agent, role, attempt, running, settled }) {
+  const problems = [];
+  if (running !== undefined && !isCaoTabName(running, agent)) problems.push(`while running the tab is named "${running}", not CAO's \`${agent}-{4 hex}\``);
+  if (settled === undefined) problems.push('the settled step has no tab in the Task Workspace');
+  else if (settled !== settledTabName(role, attempt)) problems.push(`once settled the tab is named "${settled}", not "${settledTabName(role, attempt)}"`);
+  return { problems, observedRunning: running !== undefined };
+}
+
+/**
+ * Judge a settled step's files, as the plugin reads them. `result` is `readResult(stepDir)` (`{ status, summary }` or `{ error }`), `verdict`
+ * whether the verdict file exists, `acted` whether the Task moved on from the step (the plugin consumed the files, not CAO's `last_message`).
+ * A Reviewer needs its verdict file; a `question` result is not a failure but means the Task is waiting for a human.
+ * @returns {string[]} problems
+ */
+export function judgeStepFiles({ role, result, verdict, acted }) {
+  if (result.error) return [result.error];
+  const problems = [];
+  if (result.status === 'error') problems.push(`result.json says the ${role} failed: ${result.summary}`);
+  if (role === 'reviewer' && !verdict) problems.push('the Reviewer wrote no verdict file');
+  if (result.status === 'done' && !acted) problems.push(`result.json says done, but the plugin did not act on it (the Task has not moved on from the ${role} step)`);
+  return problems;
+}
+
+/** The step the timeout check runs: a prompt that keeps the agent busy far beyond its timeout, never writing result.json. */
+export const TIMEOUT_STEP = { seconds: 5, prompt: 'This is a timeout probe. Run `sleep 600` in your shell and wait for it. Do not write result.json, do not edit anything, and do not stop early.' };
+
+/**
+ * CAO's handoff result of the timed-out step. `settled`: CAO reports `state: error` (the case the check proves); `error`: its message, which
+ * the check records as it is the "timed out" wording the plugin will show; `timedOut`: that message mentions a timeout.
+ */
+export function classifyTimeoutResult(raw) {
+  const error = raw?.error_message ?? raw?.error ?? null;
+  return { settled: raw?.state === 'error', state: raw?.state ?? null, error, timedOut: /time(d)?[ -]?out/i.test(String(error ?? '')) };
+}
+
+/** The role of a CAO step, by the agent profile its request names; null for an agent no role uses. `roles`: `workflow.yaml`'s `roles`. */
+export const roleOfStep = (agent, roles) => Object.keys(roles ?? {}).find((role) => roles[role]?.agent === agent) ?? null;
 
 // ---- Inbox question states -----------------------------------------------------------------------------------------
 

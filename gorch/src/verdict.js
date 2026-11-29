@@ -5,16 +5,16 @@ export const VERDICT_OPEN = '<<<GINFLOW_VERDICT';
 export const VERDICT_CLOSE = 'GINFLOW_VERDICT>>>';
 const VERDICTS = ['pass', 'defects', 'escalate', 'loops_exhausted'];
 
-/** Instructions appended to the review prompt so the Reviewer ends its reply with a block the plugin can parse. */
+/** Instructions appended to the review prompt so the Reviewer writes a block the plugin can parse to its `verdict` file. */
 export const verdictInstructions = ({ commit, specRevision }) => `
-End your final reply with exactly one Review Verdict block: the line ${VERDICT_OPEN}, one JSON object, then the line ${VERDICT_CLOSE}.
+Write your verdict to the file \`verdict\` in your step directory (the \`GINFLOW_STEP_DIR\` you were given); your reply is never read. The file holds exactly one Review Verdict block: the line ${VERDICT_OPEN}, one JSON object, then the line ${VERDICT_CLOSE}.
 
 ${VERDICT_OPEN}
 {"verdict": "pass | defects | escalate", "commit": "${commit}", "spec_revision": "${specRevision}", "defects": [], "decision_boundaries": []}
 ${VERDICT_CLOSE}
 
 Set "commit" to the output of \`git rev-parse HEAD\` in your working directory and copy "spec_revision" as shown. A verdict for another commit or spec revision is discarded.
-"defects" is a list of strings, one per defect. "decision_boundaries" is a list of {"question": "...", "choices": ["..."]}, one per Decision Boundary of the spec that the work hit and a human must decide (a plain string is a question with no choices). A reply with no valid block counts as \`defects\`.
+"defects" is a list of strings, one per defect. "decision_boundaries" is a list of {"question": "...", "choices": ["..."]}, one per Decision Boundary of the spec that the work hit and a human must decide (a plain string is a question with no choices). A verdict file with no valid block counts as \`defects\`.
 `;
 
 /** The last well-formed verdict block in a reply, or null. A reply with no parseable block counts as `defects`. */
@@ -51,7 +51,7 @@ export function decide(verdict, { commit, specRevision, loop, maxLoops }) {
     return { action: 'block', kind: BLOCKED_KINDS.escalate, findings: asList(verdict.defects), questions: (verdict.decision_boundaries ?? []).map(asQuestion) };
   }
   let defects;
-  if (!verdict) defects = ['The Reviewer replied with no parseable Review Verdict.'];
+  if (!verdict) defects = ['The Reviewer wrote no parseable Review Verdict.'];
   else if (!current) defects = ['The Reviewer judged another commit or spec revision than the current one.'];
   else defects = asList(verdict.defects);
   if (current && verdict.verdict === 'loops_exhausted') return { action: 'block', kind: BLOCKED_KINDS.loopsExhausted, findings: defects, questions: [] };

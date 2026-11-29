@@ -23,6 +23,32 @@ export function closeWorkspace(ctx, task) {
     if (!/workspace_not_found/.test(error.message)) throw error;
   }
   task.workspaceId = null;
+  delete task.tabs; // the workspace took its tabs with it
+}
+
+// Agent tabs. `task.tabs` is `{ [role]: { tabId } }`: the latest tab per role, by Herdr tab id (an errored or timed-out step's tab is known by tab id too). A tab that cannot be closed is logged and forgotten: it costs a stray tab and never fails the Poll or changes a Task's work.
+
+/** Close one agent tab; one Herdr no longer has (the operator closed it) counts as closed. */
+function closeTab(ctx, task, role, { tabId }) {
+  try {
+    ctx.herdr.closeTab(tabId);
+  } catch (error) {
+    if (!/tab_not_found/.test(error.message)) ctx.log(`${task.slug}/${task.taskId}: herdr could not close the ${role} tab ${tabId}: ${error.message}`);
+  }
+}
+
+/** Close the role's previous tab, before the role's next step starts. */
+export function closeRoleTab(ctx, task, role) {
+  const tab = task.tabs?.[role];
+  if (!tab) return;
+  closeTab(ctx, task, role, tab);
+  delete task.tabs[role];
+}
+
+/** Close every agent tab of the Task (a re-run starts fresh ones). */
+export function closeAgentTabs(ctx, task) {
+  for (const [role, tab] of Object.entries(task.tabs ?? {})) closeTab(ctx, task, role, tab);
+  delete task.tabs;
 }
 
 /** Run the steps (`[name, fn]`) not yet recorded in `task.cleanup`. Returns true once every step is done. */

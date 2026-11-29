@@ -1,7 +1,9 @@
 // One poll of the watcher: shaped commits -> Tasks -> CAO steps -> verdicts -> PRs. State is derived from Git, CAO and GitHub each time;
 // the state file only holds what cannot be derived. Each Task is isolated: one failure never stops the others.
 // This module only sequences a poll: a Task's phases are `task-lifecycle.js`, its place on its dependencies `stacker.js`.
-import { advanceStep, createCao, describeStep } from './cao.js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { advanceStep, createCao, describeStep, STEP_FILES } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
 import { withInstallationToken } from './github-app.js';
 import { dependencyConflictBlock } from './blocked-run.js';
@@ -9,8 +11,8 @@ import { parentBranchDrift, renderDrift } from './drift.js';
 import { applyRequests } from './change.js';
 import { advanceDecision } from './decisions.js';
 import { createGit } from './git.js';
-import { detectHandoffs } from './handoff.js';
-import { createHerdr } from './herdr.js';
+import { detectHandoffs, REJECTION_REMEDY } from './handoff.js';
+import { createHerdr, statusCommand } from './herdr.js';
 import { createInbox } from './inbox.js';
 import { cleanUpMerged, watchMerge } from './merge.js';
 import { reportParentPrState, syncParentPr } from './parent-pr.js';
@@ -19,7 +21,7 @@ import { createPublisher, renderTemplate } from './publisher.js';
 import { createSpecs } from './spec.js';
 import { blockDependents, followDependencies, pullRequestTarget, startTasks, takePublishedBranch } from './stacker.js';
 import { acquireLock, loadState, saveState } from './state.js';
-import { block, implemented, isDeciding, loopBack, postBlock, publish, reportTaskState, taskKey } from './task-lifecycle.js';
+import { block, implemented, isDeciding, loopBack, postBlock, publish, reportTaskState, taskKey, workerAsked } from './task-lifecycle.js';
 import { readTaskGraph } from './task-graph.js';
 import { decide, parseVerdict } from './verdict.js';
 
@@ -69,17 +71,15 @@ function handOff(ctx) {
   }
 }
 
-/** What a rejected spec's author does: a shaped commit hands off once, so the fix is a new shaping, `draft` then `shaped` again. */
-const REJECTION_REMEDY = 'Fix the spec, commit it with `status: draft`, then commit `status: shaped` again to hand it off anew.';
-
-/** Show each rejection in Herdr until it has been shown: a notification, and a workspace whose status label carries the reason. */
+/** Show each rejection in Herdr until it has been shown: a notification, and a workspace with a fixed label whose status pane carries the reason and remedy. */
 function reportRejections(ctx) {
-  for (const handoff of Object.values(ctx.state.handoffs)) {
+  for (const [key, handoff] of Object.entries(ctx.state.handoffs)) {
     if (!handoff.rejected || handoff.reported) continue;
     const name = handoff.path.replace(/^.*\//, '').replace(/\.md$/, '');
     try {
-      handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} [REJECTED]` });
-      ctx.herdr.showState(handoff.workspaceId, 'REJECTED', `${name} [REJECTED: ${handoff.rejected}]`);
+      handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} · rejected` });
+      ctx.herdr.reportTokens(handoff.workspaceId, { state: 'REJECTED' });
+      ctx.herdr.openStatusPane(handoff.workspaceId, statusCommand(ctx.config, '--rejected', key));
       ctx.herdr.notify(`Spec ${name} rejected`, `${handoff.rejected}. ${REJECTION_REMEDY}`);
       handoff.reported = true;
     } catch (error) {
@@ -121,11 +121,12 @@ async function review(ctx, task) {
     if (taken) return void block(ctx, task, dependencyConflictBlock(taken.conflict), ctx.git.revParse(task.branch));
   }
   const commit = ctx.git.revParse(task.branch);
-  const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
+  const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit), { requires: [STEP_FILES.verdict], tab: true });
   if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('reviewer', r)}`);
+  if (r.result.status === 'question') return void workerAsked(ctx, task, 'reviewer', r.result.summary);
   await ctx.refreshToken(); // the Reviewer may have run for a long time; publishing pushes next
   const { specRevision, protocol } = ctx.specs.ofTask(task);
-  const verdict = parseVerdict(r.lastMessage);
+  const verdict = parseVerdict(readFileSync(join(r.dir, STEP_FILES.verdict), 'utf8'));
   const maxLoops = protocol.workflow.max_review_loops;
   const decision = decide(verdict, { commit, specRevision, loop: task.loop, maxLoops });
   if (decision.action === 'publish') publishReviewed(ctx, task, commit, verdict);
@@ -142,9 +143,10 @@ async function advanceTask(ctx, task) {
   if (isDeciding(task)) await advanceDecision(ctx, task, scribeRequest);
   for (;;) {
     if (task.phase === 'implement') {
-      const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task));
+      const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task), { tab: true });
       if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('implementer', r)}`);
-      implemented(ctx, task);
+      if (r.result.status === 'question') workerAsked(ctx, task, 'implementer', r.result.summary);
+      else implemented(ctx, task);
     }
     if (task.phase !== 'review') break;
     await review(ctx, task);
