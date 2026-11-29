@@ -49,7 +49,7 @@ your-repo/
     └── shaped/{slug}.md       # Phase 2 output (frontmatter holds the status and the Task Graph)
 
 # 2. Herdr Plugin on the operator's machine (Tracking, Inbox Bridge, GitHub Publisher)
-ginflow-plugin/                # linked with `herdr plugin link`
+gorch/                # linked with `herdr plugin link`
 ├── herdr-plugin.toml          # Manifest: actions (attach, re-run, block), keybindings, the poller pane
 ├── watcher                    # One poll: shaped commits, CAO step results, Inbox answers, PR states
 └── integration-check          # Script a human runs on the operator's machine against the real tools and the VPS Inbox
