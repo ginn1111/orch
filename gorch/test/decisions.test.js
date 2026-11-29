@@ -459,6 +459,18 @@ describe('a worker that asks instead of guessing', () => {
     assert.match(posts()[0].stdin.body, /Is the TTL in scope\?/);
   });
 
+  it('a Reviewer question with no verdict is a Blocked Run, not an error to retry', async () => {
+    w.shape();
+    w.cao.queue(implementer(), (request) => reportResult(request, asks('Is the TTL in scope?')));
+    await w.poll();
+    await w.poll();
+
+    assert.deepEqual(agents(), ['implementer', 'reviewer']);
+    assert.equal(state(), 'NEED_DECISION');
+    assert.equal(posts().length, 1);
+    assert.match(posts()[0].stdin.body, /Is the TTL in scope\?/);
+  });
+
   it('answering resumes the Task through the Scribe like any Blocked Run', async () => {
     w.shape();
     w.cao.queue(implementer('src/refresh.js', asks()));

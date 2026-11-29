@@ -38,7 +38,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 6. As a spec author, I want to declare a Task Graph in the spec frontmatter, with each Task's stable ID, title, dependencies, and the acceptance criteria it owns, so that the work splits into separately reviewable pieces.
 7. As a spec author, I want each acceptance criterion to belong to exactly one Task, so that nothing is built twice or forgotten.
 8. As a spec author, I want a Task Graph with an unknown dependency, a cycle, or a criterion owned by no Task or by several to start nothing, so that a malformed spec never produces partial work.
-9. As a spec author, I want Herdr to show why a Task Graph was rejected, as a notification and a status label on a workspace of its own (`{spec} [REJECTED]`), so that I can fix the spec. A spec with no usable `slug` is rejected the same way. A shaped commit hands off once, so the author fixes a rejected spec by committing `status: draft` and then `status: shaped` again; the rejection message says so.
+9. As a spec author, I want Herdr to show why a Task Graph was rejected, as a notification and a workspace of its own with the fixed label `{spec} · rejected` and a status pane carrying the reason and the remedy, so that I can fix the spec. A spec with no usable `slug` is rejected the same way. A shaped commit hands off once, so the author fixes a rejected spec by committing `status: draft` and then `status: shaped` again; the rejection message says so.
 10. As a spec author, I want one Allowed File Scope for the whole spec, with no per-Task scope, so that shaping stays light.
 11. As a spec author, I want the plugin to read every document from the Parent Branch at the shaped commit, so that execution uses exactly what I approved.
 
@@ -223,7 +223,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   - the review prompt;
   - the Drift: commits on the Parent Branch since the shaped commit that are not task PR merges, as context only;
   - the current review loop number.
-- **Review Verdict**: a delimited, machine-readable block in the Reviewer's final reply, which CAO returns as `last_message`. It contains:
+- **Review Verdict**: a delimited, machine-readable block the Reviewer writes to its `verdict` file in the step directory. It contains:
   - `verdict`: `pass`, `defects`, `escalate`, or `loops_exhausted`;
   - the commit and the spec revision it judged;
   - the defects found;
@@ -252,7 +252,7 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
   - opened once per spec, as a draft, from the Parent Branch into `main`, after every Task that was not abandoned has an open `ready_to_merge` PR, or one a human already merged;
   - its body lists every task PR;
   - the plugin marks it ready for review once the Parent Branch contains every remaining Task's latest reviewed head. Checking containment, not PR merge states, also covers a stacked task PR merged into its dependency's branch. A task PR squash- or rebase-merged at its reviewed head counts once the commit GitHub's merge made (`mergeCommit`) is in the Parent Branch;
-  - its state is shown in a Herdr workspace of its own per spec (`{slug} [PARENT_PR_DRAFT]`, then `[PARENT_PR_READY]`).
+  - its state is shown in a Herdr workspace of its own per spec (`{slug} · Parent PR`; its label never changes, the draft/ready state is shown in tokens).
 
 ### Deployment and permissions
 
@@ -276,13 +276,13 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 
 - **One seam: a single poll of the plugin's watcher, run as a real process.** Each test:
   - builds a temporary Git repository with a Parent Branch and a shaped spec, plus a local bare repository as `origin`, so pushes are real;
-  - puts fake `gh` and `herdr` executables first on `PATH`, replaces the Inbox command with a mock module, and points the plugin at a fake CAO HTTP server on localhost. The fakes return scripted PR states and step results (`running`, `completed` with a Review Verdict in `last_message`, `error`, or a timeout). The mock Inbox returns scripted thread states, including picked-but-unsent answers, can fail as unreachable, and records every action with its JSON. Every fake records every call;
+  - puts fake `gh` and `herdr` executables first on `PATH`, replaces the Inbox command with a mock module, and points the plugin at a fake CAO HTTP server on localhost. The fakes return scripted PR states and step results (`running`, `completed` with `result.json` and, for a Reviewer, a Review Verdict in the `verdict` file, `error`, or a timeout). The mock Inbox returns scripted thread states, including picked-but-unsent answers, can fail as unreachable, and records every action with its JSON. Every fake records every call;
   - runs one or more polls and checks only what is observable from outside:
     - branches and their commits;
     - worktrees;
     - pushed refs;
     - CAO steps submitted, with their agent profile, prompt, `working_directory`, and job ID;
-    - Herdr workspaces opened or closed, status labels, and notifications;
+    - Herdr workspaces opened or closed, state tokens and status panes, and notifications;
     - PRs created or edited (base, body, labels, draft state);
     - Inbox messages and their idempotency keys;
     - that no merge or approve call was ever made.
@@ -315,9 +315,9 @@ Agents and the plugin create and update PRs but never merge them. Humans merge e
 - It uses a local Plannotator Inbox on the operator's machine, with the plugin's Inbox command left at the local `plannotator`. It never touches the VPS; the SSH hop is the operator's setup.
 - Before doing anything, it checks its prerequisites and stops with a clear message if one is missing: `cao-server` reachable, `herdr` server running, the local Inbox turned on, `gh` logged in as the bot, and a sandbox GitHub repository configured.
 - It drives one throwaway four-Task spec, a diamond (`a`; `b` and `c` each depending on `a`; `d` on `b` and `c`), through the real tools and prints one pass or fail line per check:
-  - Herdr opens the Task's worktree workspace from a specific commit (`herdr worktree create --base` accepts a commit hash) and shows its status label;
+  - Herdr opens the Task's worktree workspace from a specific commit (`herdr worktree create --base` accepts a commit hash) and shows its state as tokens and a status pane under a fixed label;
   - CAO's `run-step` starts the configured harness in that worktree, and `handoff-results` returns its reply by job ID;
-  - the plugin finds and parses a Review Verdict in the real `last_message`;
+  - the plugin finds and parses a Review Verdict in the real `verdict` file;
   - a forced `escalate` posts one Inbox message; a re-run does not post it twice; a picked-but-unsent answer triggers nothing until it is sent;
   - every `pass` pushes the Task's reviewed commit to the sandbox repository and opens a task PR with `ready_to_merge`, targeting its one dependency's branch, else the Parent Branch (`d`'s PR says to merge `b` and `c` first);
   - stacked Tasks wait until their dependencies pass review, then start on their reviewed heads (`d` on both `b`'s and `c`'s); once every Task has passed, the Parent Branch is pushed and the draft Parent PR opens;

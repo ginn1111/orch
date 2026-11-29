@@ -429,7 +429,7 @@ function gitCloneAndShape() {
 async function inboxChecks(task, commit) {
   const handoff = handoffNow();
   const forcedConfig = configFor(stateDirForced);
-  const forcedTask = { ...task, taskId: FORCED_ID, workspaceId: null, phase: 'review', step: null, loop: 1, reportedState: undefined };
+  const forcedTask = { ...task, taskId: FORCED_ID, workspaceId: null, phase: 'review', step: null, loop: 1, reportedTokens: undefined };
   // Copies of the Task states in their own state dir: the forced Blocked Run never touches the real ones. Every real Task's copy is inert
   // (blocked, no workspace), so a poll here starts, publishes and shows nothing for them.
   const real = loadState(stateDir);

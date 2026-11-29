@@ -26,9 +26,7 @@ export function closeWorkspace(ctx, task) {
   delete task.tabs; // the workspace took its tabs with it
 }
 
-// Agent tabs. `task.tabs` is `{ [role]: { tabId, terminalId? } }`: the latest tab per role, by Herdr tab id (CAO records a step's terminal only when
-// the step completes, so an errored or timed-out step's tab is known by tab id alone). `terminalId` is CAO's terminal for it, kept only when CAO
-// reported one. A tab that cannot be closed is logged and forgotten: it costs a stray tab and never fails the Poll or changes a Task's work.
+// Agent tabs. `task.tabs` is `{ [role]: { tabId } }`: the latest tab per role, by Herdr tab id (an errored or timed-out step's tab is known by tab id too). A tab that cannot be closed is logged and forgotten: it costs a stray tab and never fails the Poll or changes a Task's work.
 
 /** Close one agent tab; one Herdr no longer has (the operator closed it) counts as closed. */
 function closeTab(ctx, task, role, { tabId }) {
