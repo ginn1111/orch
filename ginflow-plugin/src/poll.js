@@ -85,7 +85,7 @@ function publishReviewed(ctx, task, commit, verdict) {
   const { handoff, specRevision, def, criteria, protocol } = ctx.specs.ofTask(task);
   const target = pullRequestTarget(ctx, handoff, def);
   publish(ctx, task, commit, () => {
-    ctx.publisher.pushForPR({ branch: task.branch, commit, parentBranch: target.base });
+    ctx.publisher.pushForPR({ branch: task.branch, commit, stackBase: target.base });
     const body = renderTemplate(protocol.prBodyTemplate, {
       title: def.title,
       task_id: def.id,

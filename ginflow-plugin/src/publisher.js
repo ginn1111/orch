@@ -13,9 +13,9 @@ const prRef = (url) => ({ url, number: Number(url.match(/\/pull\/(\d+)/)?.[1]) }
 export function createPublisher(config, g, ghEnv) {
   const gh = (args, input) => run('gh', args, { cwd: config.repo, env: ghEnv, input });
   return {
-    /** Push the reviewed `commit` as the Task branch, never the branch tip (it may have moved during the review); push the Parent Branch only when origin lacks it, so the PR has a base to target. */
-    pushForPR({ branch, commit, parentBranch }) {
-      if (g.git('ls-remote', '--heads', 'origin', parentBranch) === '') g.push(parentBranch);
+    /** Push the reviewed `commit` as the Task branch, never the branch tip (it may have moved during the review); push the Stack Base only when origin lacks it, so the PR has a base to target. */
+    pushForPR({ branch, commit, stackBase }) {
+      if (g.git('ls-remote', '--heads', 'origin', stackBase) === '') g.push(stackBase);
       g.push(`${commit}:refs/heads/${branch}`);
     },
     /**
