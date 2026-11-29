@@ -152,7 +152,7 @@ describe('clarify or narrow: the Scribe records it in the spec and the Task rest
     assert.deepEqual(agents(), ['implementer', 'reviewer', 'scribe', 'implementer', 'reviewer']);
     const request = w.cao.requests[2];
     assert.equal(request.working_directory, worktree());
-    assert.equal(request.provider, 'claude_code');
+    assert.equal(request.provider, 'omp');
     assert.match(request.prompt, /You are the Scribe/);
     assert.match(request.prompt, /Narrow the spec/);
     assert.match(request.prompt, /docs\/shaped\/auth-refresh-followup-1\.md/);
