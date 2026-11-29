@@ -178,7 +178,7 @@ function renameSettledTab(ctx, task) {
  * Advance one Task's current step for `role`. A step still running is never started twice. A failed step, one whose files say it failed
  * (see the header; `requires` lists the files besides result.json it must have written), or a job CAO no longer knows (HTTP 404), is
  * cleared and reported; a new step starts on the next poll, never in the same one. A completed step is `{ status: 'completed', result, dir }`.
- * `task.step` (`{ role, jobId, attempt, tabId?, tabsBefore?, agent? }`) is persisted before the POST, so a crash mid-submit never double-starts.
+ * `task.step` (`{ role, jobId, attempt, agent, startedAt, tabId?, tabsBefore? }`; the status pane shows the last two) is persisted before the POST, so a crash mid-submit never double-starts.
  * `tab: true` runs the step as a tab in the Task's workspace (see `sessionFor`).
  */
 export async function advanceStep(ctx, task, role, buildRequest, { requires = [], tab = false } = {}) {
@@ -208,7 +208,7 @@ export async function advanceStep(ctx, task, role, buildRequest, { requires = []
   const sessionName = tab ? sessionFor(ctx, task) : null;
   const before = sessionName ? tabIds(ctx, task) : null;
   task.attempts = { ...task.attempts, [role]: (task.attempts?.[role] ?? 0) + 1 };
-  task.step = { role, jobId, attempt: task.attempts[role], ...(before ? { tabsBefore: before, agent: request.agent } : {}) };
+  task.step = { role, jobId, attempt: task.attempts[role], agent: request.agent, startedAt: new Date().toISOString(), ...(before ? { tabsBefore: before } : {}) };
   ctx.save();
   let r;
   try {

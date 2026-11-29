@@ -1,5 +1,6 @@
 // Herdr adapter: the `herdr` CLI is the whole plugin API. Workspaces are worktree workspaces. A Task Workspace keeps its label for its whole
 // life (CAO finds it by label); what changes is reported as workspace tokens, shown on a second sidebar line (see USAGE.md).
+import { fileURLToPath } from 'node:url';
 import { run } from './git.js';
 
 const SOURCE = 'ginflow';
@@ -27,8 +28,26 @@ export function createHerdr(config, env) {
     listTabs: (workspaceId) => (call('tab', 'list', '--workspace', workspaceId).tabs ?? []).map(({ tab_id, label }) => ({ tab_id, label })),
     renameTab: (tabId, label) => void call('tab', 'rename', tabId, label),
     closeTab: (tabId) => void call('tab', 'close', tabId),
+    /**
+     * The Task Workspace's first tab becomes its status pane: renamed `status`, its pane running `command` (a renderer that redraws itself, see
+     * `src/status.js`). Herdr's CLI cannot start a command in a tab it creates, but can run one in a pane, and a worktree workspace already opens
+     * with a first tab: using it keeps the pane first without reordering anything. Nothing needs re-sending on a Poll: the renderer reads the state file.
+     */
+    openStatusPane: (workspaceId, command) => {
+      const [first] = (call('tab', 'list', '--workspace', workspaceId).tabs ?? []).sort((a, b) => a.number - b.number);
+      const pane = (call('pane', 'list', '--workspace', workspaceId).panes ?? []).find((p) => p.tab_id === first?.tab_id);
+      if (!pane) throw new Error(`workspace ${workspaceId} has no first tab to hold the status pane`);
+      call('tab', 'rename', first.tab_id, 'status');
+      call('pane', 'run', pane.pane_id, command);
+    },
     notify: (title, body) => void call('notification', 'show', title, '--body', body),
     /** A new terminal tab in the workspace, started in `path`. */
     openTerminal: ({ workspaceId, path, label }) => void call('tab', 'create', '--workspace', workspaceId, '--cwd', path, '--label', label, '--focus'),
   };
 }
+
+const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+
+/** The command of a Task's status pane: the renderer in a watch loop, told where the repository and state file are (the pane's shell has no plugin environment). */
+export const statusCommand = (config, key) =>
+  `GINFLOW_REPO=${quote(config.repo)} HERDR_PLUGIN_STATE_DIR=${quote(config.stateDir)} node ${quote(fileURLToPath(new URL('../bin/status.js', import.meta.url)))} ${quote(key)} --watch`;
