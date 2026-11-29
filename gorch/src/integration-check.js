@@ -7,7 +7,7 @@ import { InboxRefused, InboxUnreachable, questionState } from './inbox.js';
 export const USAGE = `Ginflow integration check: runs the plugin against the real CAO, Plannotator Inbox, Herdr and a sandbox GitHub repository.
 Run it by hand on your own machine. It needs logged-in harnesses, the Inbox turned on, a bot token and model credits; it is never part of CI.
 
-Usage: node ginflow-plugin/bin/integration-check.js [options]
+Usage: node gorch/bin/integration-check.js [options]
 
 Options:
   --prereqs-only        check the prerequisites, print the result and stop (starts nothing, creates nothing)
