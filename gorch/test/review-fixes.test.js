@@ -22,7 +22,7 @@ const B = 'feat/auth-refresh/b';
 const C = 'feat/auth-refresh/c';
 const SPEC = 'docs/shaped/auth-refresh.md';
 const agents = () => w.cao.requests.map((r) => r.agent.replace('ginflow-', ''));
-const workspaceOf = (id) => w.workspaces().find((ws) => ws.label.startsWith(`auth-refresh/${id} `));
+const workspaceOf = (id) => w.workspaces().find((ws) => ws.label === `auth-refresh/${id}`);
 const prFor = (head) => w.prs().find((pr) => pr.head === head);
 const commitIn = (dir, file, content, message = 'work') => {
   mkdirSync(join(dir, dirname(file)), { recursive: true });
@@ -138,7 +138,7 @@ describe('re-running a Task', () => {
     w.shape();
     w.cao.queue(writer('src/api.js', 'v1\n'), { state: 'running' });
     await w.poll();
-    const id = Object.entries(JSON.parse(readFileSync(`${w.dirs.fake}/herdr.json`, 'utf8')).workspaces).find(([, ws]) => ws.label.startsWith('auth-refresh/api '))[0];
+    const id = Object.entries(JSON.parse(readFileSync(`${w.dirs.fake}/herdr.json`, 'utf8')).workspaces).find(([, ws]) => ws.label === 'auth-refresh/api')[0];
 
     const refused = await w.action('rerun', { HERDR_WORKSPACE_ID: id });
     assert.notEqual(refused.code, 0);

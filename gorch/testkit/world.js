@@ -184,7 +184,9 @@ export async function createWorld() {
     inboxMessages: () => readFake('inbox.json', { messages: [] }).messages,
     ghCalls: () => world.calls('gh').map((c) => c.argv),
     /** Terminals (Herdr tabs) opened in a worktree: `{ workspace_id, cwd, label }`. */
-    tabs: () => readFake('herdr.json', { tabs: [] }).tabs ?? [],
+    tabs: () => (readFake('herdr.json', { tabs: [] }).tabs ?? []).filter((t) => t.cwd),
+    /** Agent tabs CAO opened for steps: `{ tab_id, workspace_id, label }`. */
+    stepTabs: () => (readFake('herdr.json', { tabs: [] }).tabs ?? []).filter((t) => !t.cwd),
     /** Threads the plugin resolved in the Inbox. */
     resolvedThreads: () => readFake('inbox.json', { resolved: [] }).resolved ?? [],
     /**

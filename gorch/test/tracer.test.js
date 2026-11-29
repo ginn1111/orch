@@ -283,7 +283,7 @@ describe('plugin packaging', () => {
 });
 
 describe('step tabs', () => {
-  const stepTabs = () => w.tabs().filter((t) => !t.cwd).map(({ workspace_id, label }) => ({ workspace_id, label }));
+  const stepTabs = () => w.stepTabs().map(({ workspace_id, label }) => ({ workspace_id, label }));
 
   it('runs a step as a tab under CAO\'s name while it runs, renamed to role and attempt once it settles', async () => {
     w.shape();
