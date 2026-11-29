@@ -49,7 +49,7 @@ export async function createWorld() {
   execFileSync('git', ['init', '--bare', '-q', '-b', 'main', dirs.origin], { env: gitEnv });
   execFileSync('git', ['init', '-q', '-b', 'main', dirs.repo], { env: gitEnv });
   git('remote', 'add', 'origin', dirs.origin);
-  cpSync(join(repoRoot, '.ginflow'), join(dirs.repo, '.ginflow'), { recursive: true });
+  cpSync(join(repoRoot, '.ginflow'), join(dirs.repo, '.ginflow'), { recursive: true, filter: (src) => !src.endsWith('.env.local') });
   writeFileSync(join(dirs.repo, 'README.md'), '# target repo\n');
   git('add', '-A');
   git('commit', '-q', '-m', 'initial');
