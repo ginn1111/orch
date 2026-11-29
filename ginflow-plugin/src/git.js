@@ -45,6 +45,25 @@ export function createGit(repo, env, pushEnv = env) {
       const ids = run('git', ['patch-id', '--stable'], { cwd: repo, env, input: `${patches}\n` });
       return new Map(ids.split('\n').filter(Boolean).map((line) => line.split(' ').reverse()));
     },
+    /**
+     * `git merge-tree --write-tree` of two commits, without touching any worktree: `{ tree }` (the merged tree), or `{ conflicts }` (the
+     * conflicting files) when they conflict. Exit 1 means a conflict, so it is not run through `git`, which throws on any non-zero exit.
+     */
+    mergeTree(a, b) {
+      const r = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', a, b], { cwd: repo, env, encoding: 'utf8' });
+      if (r.status === 1) return { conflicts: r.stdout.split('\n\n')[0].split('\n').slice(1).filter(Boolean) };
+      if (r.error || r.status !== 0) throw new CommandError(`git merge-tree ${a} ${b} failed: ${r.error?.message ?? (r.stderr || r.stdout).trim()}`);
+      return { tree: r.stdout.split('\n')[0] };
+    },
+    /**
+     * `git commit-tree` of `tree` with `parents`, dated at the latest parent's commit time: the same tree, parents and message always make
+     * the same commit, so building it again after a crash finds the one already merged.
+     */
+    commitTree(tree, parents, message) {
+      const latest = Math.max(...run('git', ['show', '-s', '--format=%ct', ...parents], { cwd: repo, env }).split('\n').map(Number));
+      const date = `@${latest} +0000`;
+      return run('git', ['commit-tree', tree, ...parents.flatMap((p) => ['-p', p]), '-m', message], { cwd: repo, env: { ...(env ?? process.env), GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
+    },
     fetch: (...refspecs) => run('git', [...BOT_CREDENTIALS, 'fetch', '-q', 'origin', ...refspecs], { cwd: repo, env: pushEnv }),
     push: (...refs) => run('git', [...BOT_CREDENTIALS, 'push', 'origin', ...refs], { cwd: repo, env: pushEnv }),
   };

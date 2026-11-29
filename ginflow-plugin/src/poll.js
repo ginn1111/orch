@@ -1,27 +1,25 @@
 // One poll of the watcher: shaped commits -> Tasks -> CAO steps -> verdicts -> PRs. State is derived from Git, CAO and GitHub each time;
 // the state file only holds what cannot be derived. Each Task is isolated: one failure never stops the others.
+// This module only sequences a poll: a Task's phases are `task-lifecycle.js`, its place on its dependencies `stacker.js`.
 import { advanceStep, createCao, describeStep } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
-import { parentBranchDrift, renderDrift } from './drift.js';
-import { dependencyConflictBlock, postBlockedRun, startBlockedRun } from './blocked-run.js';
-import { applyRequests, holdOrRefresh, refreshTask } from './change.js';
+import { renderDrift } from './drift.js';
+import { applyRequests } from './change.js';
 import { advanceDecision } from './decisions.js';
 import { createGit } from './git.js';
 import { detectHandoffs } from './handoff.js';
 import { createHerdr } from './herdr.js';
 import { createInbox } from './inbox.js';
-import { loadProtocol } from './protocol.js';
-import { createPublisher, renderTemplate } from './publisher.js';
-import { acquireLock, loadState, saveState } from './state.js';
 import { cleanUpMerged, watchMerge } from './merge.js';
-import { DECISION_PHASES, hasPassedReview } from './phase.js';
-import { closeWaitingWorkspace, ensureTaskWorktree, mergeDependencies, openWaitingWorkspace, stackedPrBase, taskKey } from './stacker.js';
-import { syncParentPr } from './parent-pr.js';
-import { reportParentPrState, reportTaskState } from './status.js';
-import { criteriaText, readTaskGraph } from './task-graph.js';
-import { decide, parseVerdict, verdictInstructions } from './verdict.js';
-
-const MAX_DIFF_CHARS = 200_000;
+import { reportParentPrState, syncParentPr } from './parent-pr.js';
+import { implementerRequest, list, reviewerRequest, scribeRequest } from './prompts.js';
+import { createPublisher, renderTemplate } from './publisher.js';
+import { createSpecs } from './spec.js';
+import { followDependencies, pullRequestTarget, startTasks } from './stacker.js';
+import { acquireLock, loadState, saveState } from './state.js';
+import { block, implemented, isDeciding, keyOf, loopBack, postBlock, publish, reportTaskState } from './task-lifecycle.js';
+import { readTaskGraph } from './task-graph.js';
+import { decide, parseVerdict } from './verdict.js';
 
 export function createContext(config, log = console.log) {
   const safeEnv = envWithoutToken();
@@ -33,6 +31,7 @@ export function createContext(config, log = console.log) {
     state,
     log,
     save: () => saveState(config.stateDir, state),
+    specs: createSpecs(git, state),
     herdr: createHerdr(config, safeEnv),
     cao: createCao(config),
     inbox: createInbox(config, safeEnv),
@@ -81,186 +80,58 @@ function reportRejections(ctx) {
   }
 }
 
-/**
- * Start every Task that can start. A Task with no dependencies starts at the shaped commit; a Task with dependencies waits (WAITING) until
- * every one has passed review, then starts at the first dependency's reviewed head with the others' reviewed heads merged in (`--no-ff`).
- * A dependency that is a Blocked Run has not passed review. A merge conflict aborts the merge and makes the Task a Blocked Run.
- */
-function startTasks(ctx) {
-  for (const handoff of Object.values(ctx.state.handoffs)) {
-    if (handoff.rejected) continue;
-    const graph = readTaskGraph(ctx.g.show(handoff.commit, handoff.path));
-    for (const task of graph.spec.tasks) {
-      const key = taskKey(handoff.slug, task.id);
-      const existing = ctx.state.tasks[key];
-      if (existing && existing.phase !== 'waiting') continue;
-      const dependencies = task.dependsOn.map((id) => ctx.state.tasks[taskKey(handoff.slug, id)]);
-      const pending = task.dependsOn.filter((id, i) => !hasPassedReview(dependencies[i]));
-      if (pending.length > 0) {
-        if (!existing) {
-          ctx.state.tasks[key] = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, phase: 'waiting', workspaceId: openWaitingWorkspace(ctx, { slug: handoff.slug, taskId: task.id }) };
-          ctx.save();
-          ctx.log(`${key} waits for ${pending.join(', ')} to pass review`);
-        }
-        continue;
-      }
-      const start = dependencies.length === 0 ? handoff.commit : dependencies[0].reviewedCommit;
-      try {
-        if (existing) closeWaitingWorkspace(ctx, existing);
-        const { workspaceId, path, branch } = ensureTaskWorktree(ctx, { slug: handoff.slug, taskId: task.id, base: start, initialState: 'EXECUTING' });
-        const record = { slug: handoff.slug, taskId: task.id, handoffKey: `${handoff.commit}:${handoff.path}`, base: start, branch, path, workspaceId, phase: 'implement', step: null, depHeads: Object.fromEntries(dependencies.map((d) => [d.taskId, d.reviewedCommit])) };
-        if (dependencies.length > 1) {
-          const merged = mergeDependencies(ctx, { path, branch, dependencies: dependencies.map((d) => ({ branch: d.branch, head: d.reviewedCommit })) });
-          if (merged.conflict) {
-            record.base = null; // the merge never produced a base
-            record.refreshPending = true; // after the decision the Task still takes every dependency's reviewed head
-            ctx.state.tasks[key] = record;
-            ctx.log(`${key}: merging ${merged.conflict.branches.join(', ')} conflicts; Blocked Run`);
-            startBlockedRun(ctx, record, dependencyConflictBlock(merged.conflict), { commit: start, specRevision: handoff.specRevision, title: task.title });
-            continue;
-          }
-          record.base = merged.base;
-        }
-        ctx.state.tasks[key] = record;
-        ctx.save();
-        ctx.log(`started ${key} at ${record.base.slice(0, 8)}`);
-      } catch (error) {
-        ctx.log(`could not start ${key}: ${error.message}`);
-      }
-    }
-  }
-}
-
-/**
- * The spec a Task is built and reviewed against: the spec file at the Scribe's commit once a Human Decision was recorded, else at the Task's
- * base (so a Task stacked on a dependency inherits that dependency's Scribe edits), else at the shaped commit. Protocol files always come
- * from the shaped commit.
- */
-const specContext = (ctx, task) => {
-  const handoff = ctx.state.handoffs[task.handoffKey];
-  const specCommit = task.specCommit ?? task.base ?? handoff.commit;
-  const text = ctx.g.show(specCommit, handoff.path) ?? ctx.g.show(handoff.commit, handoff.path);
-  const spec = readTaskGraph(text).spec;
-  const def = spec.tasks.find((t) => t.id === task.taskId);
-  const specRevision = ctx.g.revParse(`${ctx.g.show(specCommit, handoff.path) === null ? handoff.commit : specCommit}:${handoff.path}`); // the spec file's blob: what a Review Verdict is tied to
-  return { handoff, text, spec, specRevision, def, criteria: criteriaText(spec.body, def.acceptance), protocol: loadProtocol(ctx.g, handoff.commit) };
-};
-
-const list = (items) => items.map((c) => `- ${c}`).join('\n');
-
-function implementerRequest(ctx, task) {
-  const { text, def, criteria, protocol } = specContext(ctx, task);
-  const { agent, provider } = protocol.workflow.roles.implementer;
-  const defects = task.defects?.length ? `\n\n# Defects found by the Reviewer in review loop ${task.loop - 1} (fix them, and only them, on top of your earlier commits)\n\n${list(task.defects)}` : '';
-  return {
-    agent,
-    provider,
-    workingDirectory: task.path,
-    timeoutSeconds: protocol.workflow.step_timeout_seconds,
-    prompt: `${protocol.implementPrompt}\n\n# Your Task\n\nID: ${def.id}\nTitle: ${def.title}\n\nAcceptance criteria:\n${list(criteria)}${defects}\n\n# Shaped Spec\n\n${text}`,
-  };
-}
-
-function reviewerRequest(ctx, task, commit) {
-  const { handoff, specRevision, def, criteria, protocol } = specContext(ctx, task);
-  const { agent, provider } = protocol.workflow.roles.reviewer;
-  const range = `${task.base}...HEAD`;
-  const drift = parentBranchDrift(ctx.g, { slug: task.slug, parentBranch: handoff.parentBranch, shapedCommit: handoff.commit });
-  let diff = ctx.g.git('diff', `${task.base}...${commit}`);
-  if (diff.length > MAX_DIFF_CHARS) diff = `${diff.slice(0, MAX_DIFF_CHARS)}\n... diff truncated; run \`git diff ${range}\` for the rest`;
-  return {
-    agent,
-    provider,
-    workingDirectory: task.path,
-    timeoutSeconds: protocol.workflow.step_timeout_seconds,
-    prompt: `${protocol.reviewPrompt}\n\n# Review loop\n\n${task.loop} of ${protocol.workflow.max_review_loops}\n\n# Task acceptance criteria (check only these)\n\nTask ${def.id}: ${def.title}\n${list(criteria)}\n\n# Diff ${range}\n\n\`\`\`diff\n${diff}\n\`\`\`\n\n# Parent Branch drift (commits made directly to ${handoff.parentBranch} since the shaped commit, not task PR merges; list them in "drift" and never fail the Task for them)\n\n${renderDrift(drift)}\n${verdictInstructions({ commit, specRevision })}`,
-  };
-}
-
-/** The Scribe's CAO request: record the Human Decision in the spec on the Task branch (or defer it to a draft Follow-up Spec). */
-function scribeRequest(ctx, task) {
-  const { handoff, text, spec, def, protocol } = specContext(ctx, task);
-  const role = protocol.workflow.roles.scribe;
-  if (!role?.agent || !role?.provider) throw new Error('.ginflow/workflow.yaml: roles.scribe needs agent and provider');
-  if (protocol.scribePrompt === null) throw new Error('.ginflow/prompts/scribe.md is missing at the shaped commit');
-  const followupPath = `docs/shaped/${task.slug}-followup-${spec.followupCount + 1}.md`;
-  const answers = task.decision.answers.map((a, i) => `## Question ${i + 1}: ${a.prompt}\n\nAnswer: ${a.answer || '(no answer text)'}`).join('\n\n');
-  return {
-    agent: role.agent,
-    provider: role.provider,
-    workingDirectory: task.path,
-    timeoutSeconds: protocol.workflow.step_timeout_seconds,
-    prompt: `${protocol.scribePrompt}\n\n# Your Task\n\nID: ${def.id}\nTitle: ${def.title}\n\n# Human Decision (Inbox thread ${task.inboxThreadId})\n\n${answers}${task.decision.findings?.length ? `\n\n# What the Blocked Run found\n\n${list(task.decision.findings)}` : ''}\n\n# Paths\n\nCurrent spec: ${handoff.path}\nFollow-up Spec, if the decision adds scope: ${followupPath}\n\n# Current spec\n\n${text}`,
-  };
-}
-
-function publish(ctx, task, commit, verdict) {
-  const { handoff, specRevision, def, criteria, protocol } = specContext(ctx, task);
-  const dependsOn = def.dependsOn;
-  if (task.prNumber) ctx.publisher.removeReadyLabel(task.prNumber); // ready_to_merge is cleared before a replacement head is published
-  // One dependency: the PR targets that dependency's branch (or where its PR was merged), so it shows only this Task's changes.
-  const prBase = dependsOn.length === 1 ? stackedPrBase(ctx, ctx.state.tasks[taskKey(task.slug, dependsOn[0])]) : handoff.parentBranch;
-  ctx.publisher.pushForPR({ branch: task.branch, commit, parentBranch: prBase });
-  let body = renderTemplate(protocol.prBodyTemplate, {
-    title: def.title,
-    task_id: def.id,
-    slug: task.slug,
-    acceptance: list(criteria),
-    commit,
-    spec_revision: specRevision,
-    base: task.base,
-    drift: renderDrift(verdict.drift ?? []),
+/** Publish the reviewed `commit`: push it, then open or update the Task's PR, targeted by the stacker, with the protocol's PR body. */
+function publishReviewed(ctx, task, commit, verdict) {
+  const { handoff, specRevision, def, criteria, protocol } = ctx.specs.ofTask(task);
+  const target = pullRequestTarget(ctx, handoff, def);
+  publish(ctx, task, commit, () => {
+    ctx.publisher.pushForPR({ branch: task.branch, commit, parentBranch: target.base });
+    const body = renderTemplate(protocol.prBodyTemplate, {
+      title: def.title,
+      task_id: def.id,
+      slug: task.slug,
+      acceptance: list(criteria),
+      commit,
+      spec_revision: specRevision,
+      base: task.base,
+      drift: renderDrift(verdict.drift ?? []),
+    });
+    const mergeAfter = target.mergeAfter.length > 0 ? `Merge after: ${target.mergeAfter.join(', ')}\n\n` : '';
+    return ctx.publisher.publishTaskPR({ branch: task.branch, base: target.base, title: `[${task.slug}/${def.id}] ${def.title}`, body: `${mergeAfter}${body}` });
   });
-  // Several dependencies: the PR targets the Parent Branch, so the body says which PRs a human merges first.
-  if (dependsOn.length > 1) body = `Merge after: ${dependsOn.map((id) => ctx.state.tasks[taskKey(task.slug, id)].prUrl).join(', ')}\n\n${body}`;
-  task.prUrl = ctx.publisher.publishTaskPR({ branch: task.branch, base: prBase, title: `[${task.slug}/${def.id}] ${def.title}`, body });
-  task.prNumber = Number(task.prUrl.match(/\/pull\/(\d+)/)?.[1]);
-  task.reviewedCommit = commit;
-  task.step = null; // kept until here: a publish that failed finds the Reviewer's result again instead of running a new Reviewer
-  task.phase = 'published';
-  ctx.save();
-  ctx.log(`published ${taskKey(task.slug, task.taskId)} at ${commit.slice(0, 8)}: ${task.prUrl}`);
+}
+
+/** The Reviewer's step for the Task's head: publish it, loop back to the Implementer, or a Blocked Run. */
+async function review(ctx, task) {
+  const commit = ctx.g.revParse(task.branch);
+  const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
+  if (r.status !== 'completed') return void ctx.log(`${keyOf(task)}: ${describeStep('reviewer', r)}`);
+  const { specRevision, protocol } = ctx.specs.ofTask(task);
+  const verdict = parseVerdict(r.lastMessage);
+  const maxLoops = protocol.workflow.max_review_loops;
+  const decision = decide(verdict, { commit, specRevision, loop: task.loop, maxLoops });
+  if (decision.action === 'publish') publishReviewed(ctx, task, commit, verdict);
+  else if (decision.action === 'loop_back') loopBack(ctx, task, decision.defects);
+  else block(ctx, task, { ...decision, maxLoops }, commit);
 }
 
 async function advanceTask(ctx, task) {
-  const key = taskKey(task.slug, task.taskId);
   if (task.phase === 'published') watchMerge(ctx, task);
   if (task.phase === 'merged') return cleanUpMerged(ctx, task);
-  if (holdOrRefresh(ctx, task)) return; // stacked on work that is being changed
-  if (task.phase === 'refresh') refreshTask(ctx, task, { specContext });
+  if (followDependencies(ctx, task)) return; // held: stacked on work that is being changed
   task.loop ??= 1; // the current review loop; the Implementer's first run and the first review are loop 1
-  if (DECISION_PHASES.has(task.phase)) await advanceDecision(ctx, task, { scribeRequest, specContext }); // a Blocked Run answered by a Decision Maker, or being applied
-  if (task.phase === 'implement') {
-    const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task));
-    if (r.status === 'completed') {
-      task.phase = 'review';
-      task.step = null;
-      ctx.save();
-    } else ctx.log(`${key}: ${describeStep('implementer', r)}`);
-  }
-  if (task.phase === 'review') {
-    const commit = ctx.g.revParse(task.branch);
-    const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
-    if (r.status !== 'completed') return void ctx.log(`${key}: ${describeStep('reviewer', r)}`);
-    const { specRevision, def, protocol } = specContext(ctx, task);
-    const verdict = parseVerdict(r.lastMessage);
-    const maxLoops = protocol.workflow.max_review_loops;
-    const decision = decide(verdict, { commit, specRevision, loop: task.loop, maxLoops });
-    if (decision.action === 'publish') publish(ctx, task, commit, verdict);
-    else if (decision.action === 'loop_back') {
-      ctx.log(`${key}: review loop ${task.loop} found defects; back to the Implementer`);
-      task.defects = decision.defects;
-      task.step = null;
-      task.loop += 1;
-      task.phase = 'implement';
-      ctx.save();
-      return advanceTask(ctx, task); // bounded by max_review_loops
-    } else {
-      ctx.log(`${key}: ${decision.kind}; Blocked Run`);
-      startBlockedRun(ctx, task, { ...decision, maxLoops }, { commit, specRevision, title: def.title });
+  if (isDeciding(task)) await advanceDecision(ctx, task, scribeRequest);
+  for (;;) {
+    if (task.phase === 'implement') {
+      const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task));
+      if (r.status !== 'completed') return void ctx.log(`${keyOf(task)}: ${describeStep('implementer', r)}`);
+      implemented(ctx, task);
     }
+    if (task.phase !== 'review') break;
+    await review(ctx, task);
+    if (task.phase !== 'implement') break; // looped back: implement again in this poll, bounded by max_review_loops
   }
-  if (task.phase === 'blocking') postBlockedRun(ctx, task);
+  if (task.phase === 'blocking') postBlock(ctx, task);
 }
 
 /** Run one poll. Returns false when another poll holds the lock. */
@@ -275,7 +146,7 @@ export async function poll(config, log = console.log) {
     handOff(ctx);
     reportRejections(ctx);
     try {
-      applyRequests(ctx, { specContext }); // keybinding actions `block` and `rerun`
+      applyRequests(ctx); // keybinding actions `block` and `rerun`
     } catch (error) {
       log(`requests: ${error.message}; will retry on the next poll`);
     }
@@ -308,4 +179,3 @@ export async function poll(config, log = console.log) {
     unlock();
   }
 }
-

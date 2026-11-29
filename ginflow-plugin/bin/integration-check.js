@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { startBlockedRun, postBlockedRun } from '../src/blocked-run.js';
+import { postBlock, recordBlock, taskKey } from '../src/task-lifecycle.js';
 import { createCao } from '../src/cao.js';
 import { envWithToken, envWithoutToken, loadConfig } from '../src/config.js';
 import { createGit, run } from '../src/git.js';
@@ -17,7 +17,6 @@ import { checkPrerequisites, createReporter, describeDiff, diffShapes, evaluateR
 import { createContext, poll } from '../src/poll.js';
 import { READY_LABEL } from '../src/publisher.js';
 import { loadState, saveState } from '../src/state.js';
-import { taskKey } from '../src/stacker.js';
 import { decide, parseVerdict } from '../src/verdict.js';
 import { parseYaml } from '../src/yaml.js';
 
@@ -317,13 +316,13 @@ async function inboxChecks(config, task, commit) {
   const forcedState = ctx.state.tasks[forcedKey];
   const verdict = { verdict: 'escalate', commit, spec_revision: handoff.specRevision, defects: [], decision_boundaries: [{ question: 'Forced by the integration check: which option should the Task take?', choices: ['Option A', 'Option B'] }] };
   const decision = decide(verdict, { commit, specRevision: handoff.specRevision, loop: 1, maxLoops: workflowLoops() });
-  startBlockedRun(ctx, forcedState, { ...decision, maxLoops: workflowLoops() }, { commit, specRevision: handoff.specRevision, title: 'Add the integration check file' });
+  recordBlock(ctx, forcedState, { ...decision, maxLoops: workflowLoops() }, { commit, specRevision: handoff.specRevision, title: 'Add the integration check file' });
   const pending = structuredClone(forcedState.pendingBlock);
   let threadId = null;
   let firstMessage = null;
 
   await check('A forced escalate posts one Inbox message', () => {
-    ensure(postBlockedRun(ctx, forcedState), 'the Inbox did not take the Blocked Run (see the log lines above)');
+    ensure(postBlock(ctx, forcedState), 'the Inbox did not take the Blocked Run (see the log lines above)');
     ensure(first.rawSends.length === 1, `${first.rawSends.length} send_message calls`);
     save('Inbox send_message', first.rawSends[0], 'Inbox send_message');
     threadId = forcedState.inboxThreadId;
@@ -343,7 +342,7 @@ async function inboxChecks(config, task, commit) {
     retried.phase = 'blocking'; // as after a poll that crashed before it saw the reply
     retried.pendingBlock = structuredClone(pending);
     delete retried.blocked;
-    ensure(postBlockedRun(again.ctx, retried), 'the re-run was not accepted by the Inbox');
+    ensure(postBlock(again.ctx, retried), 'the re-run was not accepted by the Inbox');
     ensure(retried.blocked.messageId === firstMessage, `the re-run got message ${retried.blocked.messageId}, not ${firstMessage}`);
     const thread = threadReply(threadId);
     ensure(agentMessages(thread) === 1, `the thread holds ${agentMessages(thread)} messages after the re-run`);

@@ -7,6 +7,9 @@ export const READY_LABEL = 'ready_to_merge';
 /** Fill `{{name}}` placeholders; an unknown placeholder is left visible rather than silently dropped. */
 export const renderTemplate = (template, values) => template.replace(/\{\{(\w+)\}\}/g, (whole, name) => values[name] ?? whole);
 
+/** A PR as `{ url, number }`, from the URL `gh` prints for it. */
+const prRef = (url) => ({ url, number: Number(url.match(/\/pull\/(\d+)/)?.[1]) });
+
 export function createPublisher(config, g, ghEnv) {
   const gh = (args, input) => run('gh', args, { cwd: config.repo, env: ghEnv, input });
   return {
@@ -33,8 +36,8 @@ export function createPublisher(config, g, ghEnv) {
     },
     /** The Parent PR for this head and base in any state, as `{ number, url, isDraft, state }`, or null. */
     findParentPR: ({ head, base }) => JSON.parse(gh(['pr', 'list', '--head', head, '--base', base, '--state', 'all', '--json', 'number,url,isDraft,state']) || '[]')[0] ?? null,
-    /** Open the Parent PR as a draft. Returns its URL. */
-    openParentPR: ({ head, base, title, body }) => gh(['pr', 'create', '--draft', '--head', head, '--base', base, '--title', title, '--body-file', '-'], body),
+    /** Open the Parent PR as a draft. Returns `{ url, number }`. */
+    openParentPR: ({ head, base, title, body }) => prRef(gh(['pr', 'create', '--draft', '--head', head, '--base', base, '--title', title, '--body-file', '-'], body)),
     /** Mark the Parent PR ready for review. The plugin never merges or approves it. */
     markParentPRReady: (number) => void gh(['pr', 'ready', String(number)]),
     /** Remove `ready_to_merge`: the PR no longer describes reviewed code. Safe when the label is absent. */
@@ -47,15 +50,15 @@ export function createPublisher(config, g, ghEnv) {
       for (const { number } of stacked) gh(['pr', 'edit', String(number), '--base', to]);
       return stacked.map((pr) => pr.number);
     },
-    /** Open the task PR, or update the open one for this head. Returns its URL. */
+    /** Open the task PR, or update the open one for this head. Returns `{ url, number }`. */
     publishTaskPR({ branch, base, title, body }) {
       gh(['label', 'create', READY_LABEL, '--force', '--description', 'Reviewed by Ginflow; waiting for a human to merge']);
       const open = JSON.parse(gh(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url,baseRefName,labels']) || '[]');
       if (open.length > 0) {
         gh(['pr', 'edit', String(open[0].number), '--base', base, '--title', title, '--body-file', '-', '--add-label', READY_LABEL], body);
-        return open[0].url;
+        return prRef(open[0].url);
       }
-      return gh(['pr', 'create', '--head', branch, '--base', base, '--title', title, '--body-file', '-', '--label', READY_LABEL], body);
+      return prRef(gh(['pr', 'create', '--head', branch, '--base', base, '--title', title, '--body-file', '-', '--label', READY_LABEL], body));
     },
   };
 }
