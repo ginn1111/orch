@@ -14,7 +14,7 @@
 //   - A Task leaving a Human Decision, or re-run, starts a fresh review loop. One whose dependencies' heads still have to be merged
 //     (`refreshPending`, after a dependency conflict) goes through `refresh` first, then resumes.
 import { join } from 'node:path';
-import { BLOCKED_KINDS, blockWithoutPatch, dependencyConflictBlock, sendBlockedRun, workerQuestionBlock } from './blocked-run.js';
+import { BLOCKED_KINDS, blockWithoutPatch, dependencyConflictBlock, humanCommitBlock, sendBlockedRun, workerQuestionBlock } from './blocked-run.js';
 import { attemptInbox, CHOICE, DEPENDENCY_ABANDONED_CHOICES } from './inbox.js';
 
 // ---- identity ------------------------------------------------------------------------------------------------------------------------------
@@ -94,23 +94,28 @@ function changed(ctx, task, message) {
 
 // ---- starting ------------------------------------------------------------------------------------------------------------------------------
 
-/** A Task whose dependencies have not all passed review (`pending` ids): recorded WAITING, shown in `workspaceId` (no worktree). */
-export function addWaiting(ctx, { handoff, def, workspaceId }, pending) {
-  const task = { ...taskRef(handoff, def), handoffKey: handoffKeyOf(handoff), phase: 'waiting', workspaceId };
+/**
+ * A Task whose dependencies have not all passed review (`pending` ids): recorded WAITING, in its own worktree workspace on its branch at the
+ * shaped commit (`openedAt`), which it keeps once it starts. `openedAt` says it has never started.
+ */
+export function addWaiting(ctx, { handoff, def }, { workspaceId, path, branch }, openedAt, pending) {
+  const task = { ...taskRef(handoff, def), handoffKey: handoffKeyOf(handoff), phase: 'waiting', workspaceId, path, branch, openedAt };
   ctx.state.tasks[taskKey(task)] = task;
   changed(ctx, task, `waits for ${pending.join(', ')} to pass review`);
 }
 
 /**
  * The Task has its branch and worktree and starts at implementation on `base`. `depHeads` (dependency id -> reviewed head) is what it is
- * built on. With `conflict` (its dependencies' reviewed heads conflict when merged, so there is no base) it is a Blocked Run at `commit`.
+ * built on. With `conflict` (its dependencies' reviewed heads conflict when merged, so there is no base) it is a Blocked Run at `commit`. With
+ * `humanCommit` (the branch of its WAITING worktree moved, so it was not reset onto its first dependency) it is a Blocked Run at the branch head.
  */
-export function begin(ctx, { handoff, def }, { base, branch, path, workspaceId, depHeads, conflict, commit }) {
+export function begin(ctx, { handoff, def }, { base, branch, path, workspaceId, depHeads, conflict, humanCommit, commit }) {
   const previous = ctx.state.tasks[taskKey(taskRef(handoff, def))]; // a waiting record: what a Blocked Run and its decision left stays
-  const task = { ...taskRef(handoff, def), handoffKey: handoffKeyOf(handoff), base: conflict ? null : base, branch, path, workspaceId, phase: 'implement', step: null, depHeads };
+  const task = { ...taskRef(handoff, def), handoffKey: handoffKeyOf(handoff), base: conflict || humanCommit ? null : base, branch, path, workspaceId, phase: 'implement', step: null, depHeads };
   for (const field of ['droppedDeps', 'blockSeq']) if (previous?.[field] !== undefined) task[field] = previous[field];
   ctx.state.tasks[taskKey(task)] = task;
   if (conflict) return blockOnConflict(ctx, task, conflict, commit);
+  if (humanCommit) return blockOnHumanCommit(ctx, task);
   changed(ctx, task, `started at ${base.slice(0, 8)}`);
 }
 
@@ -197,6 +202,13 @@ export function blockOnConflict(ctx, task, conflict, commit) {
   delete task.resume;
   ctx.log(`${taskKey(task)}: merging ${conflict.branches.join(', ')} conflicts`);
   block(ctx, task, dependencyConflictBlock(conflict), commit);
+}
+
+/** A commit was made in the WAITING worktree: a Blocked Run, after which the Task still takes every dependency's reviewed head (a merge, never a reset). */
+export function blockOnHumanCommit(ctx, task) {
+  task.refreshPending = true;
+  ctx.log(`${taskKey(task)}: its WAITING worktree has a human commit`);
+  block(ctx, task, humanCommitBlock(), ctx.git.revParse(task.branch));
 }
 
 /**
@@ -294,7 +306,7 @@ export function dependencyDropped(ctx, task, ids) {
   task.droppedDeps = [...(task.droppedDeps ?? []), ...ids];
   delete task.blocked;
   delete task.held;
-  if (!task.path) {
+  if (task.openedAt) {
     task.phase = 'waiting';
     return changed(ctx, task, `dropped dependency ${ids.join(', ')}; waits to be stacked on its remaining dependencies`);
   }
@@ -302,14 +314,6 @@ export function dependencyDropped(ctx, task, ids) {
   task.refreshPending = Object.keys(task.depHeads ?? {}).length > 0;
   resumeAt(task, task.reviewedCommit ? 'review' : 'implement');
   changed(ctx, task, `dropped dependency ${ids.join(', ')}; restacking`);
-}
-
-/** A Task with no worktree yet got one for the Scribe (a Follow-up decision): the Scribe's commit is judged against its head. */
-export function scribeWorktreeOpened(ctx, task, { workspaceId, path, branch }) {
-  Object.assign(task, { workspaceId, path, branch });
-  delete task.reportedTokens; // the new workspace shows the state afresh
-  task.decision.headBefore = ctx.git.revParse(branch);
-  changed(ctx, task, `worktree opened for the Scribe at ${task.decision.headBefore.slice(0, 8)}`);
 }
 
 /** The Scribe drafted the Follow-up Spec on the Task branch: the Task is abandoned, and its branch stays, as it holds the draft. */

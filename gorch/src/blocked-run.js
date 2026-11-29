@@ -2,7 +2,7 @@
 // This module says what a Blocked Run asks and sends it; `task-lifecycle.js` records it (`block`, phase `blocking`) and, once the Inbox has
 // taken it (`postBlock`), makes the Task `blocked`. So an unreachable Inbox changes nothing and a retry never re-runs the review.
 // Kinds (`BLOCKED_KINDS`): escalate, loops_exhausted, dependency_conflict, scribe_failed (`patch: false`), dependency_abandoned, change_requested
-// (a blocked published Task), worker_question (a Decision Boundary raised by a worker that ended its step with `status: question`; its summary is the question). The patch `{base}...HEAD` goes with every kind but scribe_failed, unless the Task has no base yet (a dependency
+// (a blocked published Task), human_commit_waiting (a commit in a WAITING worktree), worker_question (a Decision Boundary raised by a worker that ended its step with `status: question`; its summary is the question). The patch `{base}...HEAD` goes with every kind but scribe_failed, unless the Task has no base yet (a dependency
 // merge that conflicted before the Task started).
 
 import { CHOICES } from './inbox.js';
@@ -16,6 +16,7 @@ export const BLOCKED_KINDS = Object.freeze({
   dependencyAbandoned: 'dependency_abandoned',
   changeRequested: 'change_requested',
   workerQuestion: 'worker_question',
+  humanCommitWaiting: 'human_commit_waiting',
 });
 
 const SUMMARY = {
@@ -23,6 +24,7 @@ const SUMMARY = {
   [BLOCKED_KINDS.loopsExhausted]: (task, title, maxLoops) => `Task ${task.taskId} (${title}) still has defects after ${maxLoops} review loops.`,
   [BLOCKED_KINDS.dependencyConflict]: (task, title) => `Task ${task.taskId} (${title}) could not take its dependencies' reviewed work: it conflicts when merged.`,
   [BLOCKED_KINDS.scribeFailed]: (task, title) => `The Scribe could not record the Human Decision for Task ${task.taskId} (${title}).`,
+  [BLOCKED_KINDS.humanCommitWaiting]: (task, title) => `Task ${task.taskId} (${title}) could not start: a human commit exists in its WAITING worktree, and starting would have reset it away.`,
   [BLOCKED_KINDS.dependencyAbandoned]: (task, title) => `Task ${task.taskId} (${title}) depends on a Task that was abandoned.`,
   [BLOCKED_KINDS.changeRequested]: (task, title) => `A change was requested to the published work of Task ${task.taskId} (${title}).`,
   [BLOCKED_KINDS.workerQuestion]: (task, title) => `A worker asked a question instead of guessing on Task ${task.taskId} (${title}).`,
@@ -42,6 +44,13 @@ export const workerQuestionBlock = (role, question) => ({
 export const dependencyConflictBlock = ({ branches, files }) => ({
   kind: BLOCKED_KINDS.dependencyConflict,
   findings: [`Conflicting branches: ${branches.join(', ')}`, `Conflicting files: ${files.join(', ')}`],
+  questions: [],
+});
+
+/** The Blocked Run for a commit a human made in a WAITING Task's worktree: the Task did not start, so nothing was reset or discarded. */
+export const humanCommitBlock = () => ({
+  kind: BLOCKED_KINDS.humanCommitWaiting,
+  findings: ['A human commit exists in the WAITING worktree; it was not reset onto the first dependency\'s reviewed head.'],
   questions: [],
 });
 

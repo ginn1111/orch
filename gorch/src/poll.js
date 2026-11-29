@@ -124,7 +124,7 @@ async function review(ctx, task) {
     if (taken) return void block(ctx, task, dependencyConflictBlock(taken.conflict), ctx.git.revParse(task.branch));
   }
   const commit = ctx.git.revParse(task.branch);
-  const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit), { requires: [STEP_FILES.verdict] });
+  const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit), { requires: [STEP_FILES.verdict], tab: true });
   if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('reviewer', r)}`);
   if (r.result.status === 'question') return void workerAsked(ctx, task, 'reviewer', r.result.summary);
   await ctx.refreshToken(); // the Reviewer may have run for a long time; publishing pushes next
@@ -146,7 +146,7 @@ async function advanceTask(ctx, task) {
   if (isDeciding(task)) await advanceDecision(ctx, task, scribeRequest);
   for (;;) {
     if (task.phase === 'implement') {
-      const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task));
+      const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task), { tab: true });
       if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('implementer', r)}`);
       if (r.result.status === 'question') workerAsked(ctx, task, 'implementer', r.result.summary);
       else implemented(ctx, task);

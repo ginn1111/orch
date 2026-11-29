@@ -1,6 +1,7 @@
 // Ticket #2 tracer bullet. Every test is one or more polls of the watcher as a real process against the mocked seam,
 // asserting only what is visible from outside.
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { createWorld, implementer, reportResult, reviewer, specText, TOKEN } from '../testkit/world.js';
 
@@ -278,5 +279,89 @@ describe('plugin packaging', () => {
     shapedAndPassing();
     await w.poll();
     assert.ok(existsSync(`${w.dirs.state}/ginflow-state.json`));
+  });
+});
+
+describe('step tabs', () => {
+  const stepTabs = () => w.stepTabs().map(({ workspace_id, label }) => ({ workspace_id, label }));
+
+  it('runs a step as a tab under CAO\'s name while it runs, renamed to role and attempt once it settles', async () => {
+    w.shape();
+    w.cao.queue({ state: 'running' });
+    await w.poll();
+    const [request] = w.cao.requests;
+    assert.equal(request.session_name, 'auth-refresh/api');
+    assert.equal(request.teardown, false);
+    assert.ok(request.timeout > 0);
+    const [workspaceId] = Object.keys(JSON.parse(readFileSync(`${w.dirs.fake}/herdr.json`, 'utf8')).workspaces);
+    assert.equal(stepTabs().length, 1);
+    assert.equal(stepTabs()[0].workspace_id, workspaceId);
+    assert.match(stepTabs()[0].label, /^ginflow-implementer-[0-9a-f]{4}$/);
+
+    w.cao.finish(request.job_id, { state: 'completed', last_message: 'done' });
+    w.cao.queue(reviewer('pass'));
+    implementer()(request);
+    await w.poll();
+    assert.deepEqual(stepTabs().map((t) => t.label), ['implementer #1', 'reviewer #1']);
+  });
+
+  it('names a later step of the same role after its attempt', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('fail', { defects: [{ id: 'D1', severity: 'major', description: 'x' }] }), implementer('src/more.js'), reviewer('pass'));
+    await w.poll();
+    assert.deepEqual(stepTabs().map((t) => t.label), ['implementer #1', 'reviewer #1', 'implementer #2', 'reviewer #2']);
+  });
+
+  // The Implementer's run changes Herdr's workspaces, so the check before the Reviewer's step sees them.
+  const meddling = (change) => (request) => {
+    const file = `${w.dirs.fake}/herdr.json`;
+    const state = JSON.parse(readFileSync(file, 'utf8'));
+    change(state);
+    writeFileSync(file, JSON.stringify(state));
+    return implementer()(request);
+  };
+  const reviewerRequest = async (change) => {
+    w.shape();
+    w.cao.queue(meddling(change), reviewer('pass'));
+    await w.poll();
+    assert.equal(w.cao.requests.length, 2);
+    assert.equal(w.prs().length, 1);
+    return w.cao.requests[1];
+  };
+  const own = (state) => Object.values(state.workspaces).find((ws) => ws.label === 'auth-refresh/api');
+
+  it('sends no session name when two workspaces carry the Task\'s label', async () => {
+    const request = await reviewerRequest((state) => (state.workspaces.w99 = { path: '/elsewhere', label: 'auth-refresh/api', tokens: {} }));
+    assert.equal(request.session_name, undefined);
+    assert.equal(request.teardown, true);
+  });
+
+  it('sends no session name when no workspace carries the Task\'s label', async () => {
+    const request = await reviewerRequest((state) => (own(state).label = 'renamed'));
+    assert.equal(request.session_name, undefined);
+    assert.equal(request.teardown, true);
+  });
+
+  it('sends no session name when the one workspace with the label is not the Task\'s own', async () => {
+    const request = await reviewerRequest((state) => {
+      own(state).label = 'renamed';
+      state.workspaces.w99 = { path: '/elsewhere', label: 'auth-refresh/api', tokens: {} };
+    });
+    assert.equal(request.session_name, undefined);
+    assert.equal(request.teardown, true);
+  });
+
+  it('sends no session name when Herdr refuses to open the Task Workspace, and the Task still completes', async () => {
+    w.shape();
+    w.script('herdr-failures.json', ['worktree create', 'worktree open']);
+    w.cao.queue(implementer(), reviewer('pass'));
+    await w.poll();
+    assert.equal(w.cao.requests.length, 2);
+    for (const request of w.cao.requests) {
+      assert.equal(request.session_name, undefined);
+      assert.equal(request.teardown, true);
+    }
+    assert.equal(w.prs().length, 1);
+    assert.deepEqual(stepTabs(), []);
   });
 });

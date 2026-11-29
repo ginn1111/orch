@@ -113,7 +113,7 @@ describe('a Task with several dependencies waits', () => {
     await w.poll();
 
     assert.equal(workspaceOf('c').tokens.state, 'WAITING');
-    assert.equal(w.branches().includes(C), false);
+    assert.equal(w.git('rev-parse', C), w.git('rev-parse', PARENT)); // WAITING: at the shaped commit
     assert.equal(requestsFor('c').length, 0);
     assert.equal(prFor(C), undefined);
 
@@ -123,7 +123,7 @@ describe('a Task with several dependencies waits', () => {
     await w.poll();
 
     assert.deepEqual(parents(w.git('rev-parse', `${C}~1`)), [w.git('rev-parse', A), w.git('rev-parse', B)]);
-    assert.equal(w.workspaces().length, 3); // the waiting workspace was replaced, not left behind
+    assert.equal(w.workspaces().length, 3); // the WAITING workspace is the one the Task runs in
     assert.equal(prFor(C).base, PARENT);
   });
 
@@ -134,7 +134,7 @@ describe('a Task with several dependencies waits', () => {
     await w.poll();
 
     assert.equal(workspaceOf('c').tokens.state, 'WAITING');
-    assert.equal(w.branches().includes(C), false);
+    assert.equal(w.git('rev-parse', C), w.git('rev-parse', PARENT)); // WAITING: at the shaped commit
     assert.equal(requestsFor('c').length, 0);
   });
 });

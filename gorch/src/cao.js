@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { taskKey } from './task-lifecycle.js';
 
 const parse = async (res) => {
   const text = await res.text();
@@ -27,8 +28,17 @@ export function createCao(config) {
      * abandoned after `submitGraceMs`; the step is then followed through `result(jobId)`.
      * Returns `{ status: 'completed' } | { status: 'error', error } | { status: 'running' }`; throws if CAO is unreachable.
      */
-    async submit({ jobId, agent, provider, prompt, workingDirectory, timeoutSeconds }) {
-      const body = { job_id: jobId, agent, provider, prompt, working_directory: workingDirectory, ...(timeoutSeconds ? { timeout: timeoutSeconds } : {}) };
+    async submit({ jobId, agent, provider, prompt, workingDirectory, timeoutSeconds, sessionName }) {
+      // With a session name CAO opens the agent as a tab in that Herdr workspace and `teardown: false` keeps it; without one it opens (and tears down) its own.
+      const body = {
+        job_id: jobId,
+        agent,
+        provider,
+        prompt,
+        working_directory: workingDirectory,
+        ...(timeoutSeconds ? { timeout: timeoutSeconds } : {}),
+        ...(sessionName ? { session_name: sessionName, teardown: false } : { teardown: true }),
+      };
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), config.submitGraceMs);
       try {
@@ -102,42 +112,97 @@ export const newJobId = () => randomUUID().replaceAll('-', '');
 export const describeStep = (role, r) => `${role} ${r.status}${r.error ? `: ${r.error}` : ''}`;
 
 /**
+ * The Task Workspace label to send as CAO's `session_name`, or null. CAO finds the workspace by exact label, so exactly one workspace in the
+ * Herdr session may carry the Task's label and it must be the Task's own: an agent never lands in another repo's or a kept sandbox's worktree.
+ * Any other outcome (no workspace, Herdr refusing) sends the step without a session name, so the work goes on and CAO tears its workspace down.
+ */
+function sessionFor(ctx, task) {
+  if (!task.workspaceId) return null;
+  const label = taskKey(task);
+  try {
+    const found = ctx.herdr.findWorkspaces(label);
+    if (found.length === 1 && found[0] === task.workspaceId) return label;
+    ctx.log(`${label}: ${found.length} Herdr workspaces carry the Task's label, or not the Task's own; the step runs without a Task Workspace tab`);
+  } catch (error) {
+    ctx.log(`${label}: herdr could not list workspaces: ${error.message}; the step runs without a Task Workspace tab`);
+  }
+  return null;
+}
+
+/** Tab ids of a Task Workspace; null when Herdr refuses (the step then has no tracked tab). */
+function tabIds(ctx, task) {
+  try {
+    return ctx.herdr.listTabs(task.workspaceId).map((tab) => tab.tab_id);
+  } catch (error) {
+    ctx.log(`${taskKey(task)}: herdr could not list tabs: ${error.message}`);
+    return null;
+  }
+}
+
+/** The step's tab: the Task Workspace's new tab whose label starts with the agent profile (CAO names it `{agent}-{4 hex}`). */
+function findStepTab(ctx, task, agent, before) {
+  try {
+    return ctx.herdr.listTabs(task.workspaceId).find((tab) => !before.includes(tab.tab_id) && tab.label.startsWith(`${agent}-`))?.tab_id;
+  } catch (error) {
+    ctx.log(`${taskKey(task)}: herdr could not list tabs: ${error.message}`);
+  }
+}
+
+/** A settled step's tab is named after role and attempt (`reviewer #2`); until then it keeps CAO's name, which CAO resolves the running pane by. */
+function renameSettledTab(ctx, task) {
+  const { role, attempt, tabId } = task.step;
+  if (!tabId) return;
+  try {
+    ctx.herdr.renameTab(tabId, `${role} #${attempt}`);
+  } catch (error) {
+    ctx.log(`${taskKey(task)}: herdr could not rename the ${role} tab: ${error.message}`);
+  }
+}
+
+/**
  * Advance one Task's current step for `role`. A step still running is never started twice. A failed step, one whose files say it failed
  * (see the header; `requires` lists the files besides result.json it must have written), or a job CAO no longer knows (HTTP 404), is
  * cleared and reported; a new step starts on the next poll, never in the same one. A completed step is `{ status: 'completed', result, dir }`.
- * `task.step` is persisted before the POST, so a crash mid-submit never double-starts.
+ * `task.step` (`{ role, jobId, attempt, tabId? }`) is persisted before the POST, so a crash mid-submit never double-starts.
+ * `tab: true` runs the step as a tab in the Task's workspace (see `sessionFor`).
  */
-export async function advanceStep(ctx, task, role, buildRequest, { requires = [] } = {}) {
+export async function advanceStep(ctx, task, role, buildRequest, { requires = [], tab = false } = {}) {
   const clear = () => {
     task.step = null;
     ctx.save();
   };
   const judge = (r) => {
-    if (r.status !== 'completed') return r;
+    if (r.status === 'running') return r;
+    renameSettledTab(ctx, task);
+    if (r.status !== 'completed') return clear(), r;
     const settled = settle(stepDir(ctx.config, task.step.jobId), requires);
     if (settled.status === 'error') clear();
     return settled;
   };
-  if (task.step?.role === role) {
-    const r = await ctx.cao.result(task.step.jobId);
-    if (r.status === 'running') return r;
-    if (r.status !== 'completed') clear();
-    return judge(r);
-  }
+  if (task.step?.role === role) return judge(await ctx.cao.result(task.step.jobId));
   const jobId = newJobId();
   const dir = stepDir(ctx.config, jobId);
   const { prompt, ...request } = buildRequest();
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, STEP_FILES.prompt), prompt);
-  task.step = { role, jobId };
+  const sessionName = tab ? sessionFor(ctx, task) : null;
+  const before = sessionName ? tabIds(ctx, task) : null;
+  task.attempts = { ...task.attempts, [role]: (task.attempts?.[role] ?? 0) + 1 };
+  task.step = { role, jobId, attempt: task.attempts[role] };
   ctx.save();
   let r;
   try {
-    r = await ctx.cao.submit({ jobId, ...request, prompt: instruction(dir, requires) });
+    r = await ctx.cao.submit({ jobId, ...request, prompt: instruction(dir, requires), sessionName });
   } catch (error) {
     clear(); // nothing reached CAO
     throw error;
   }
-  if (r.status === 'error') clear();
+  if (before) {
+    const tabId = findStepTab(ctx, task, request.agent, before);
+    if (tabId) {
+      task.step.tabId = tabId;
+      ctx.save();
+    }
+  }
   return judge(r);
 }

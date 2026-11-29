@@ -13,7 +13,7 @@ export function createHerdr(config, env) {
     createWorktree: ({ branch, base, path, label }) =>
       call('worktree', 'create', '--cwd', config.repo, '--branch', branch, '--base', base, '--path', path, '--label', label, '--no-focus').workspace.workspace_id,
     openWorktree: ({ path, label }) => call('worktree', 'open', '--cwd', config.repo, '--path', path, '--label', label, '--no-focus').workspace.workspace_id,
-    /** A workspace with no worktree: shows a Task that has no branch yet (WAITING). */
+    /** A workspace with no worktree (Parent PR, rejected spec). */
     createWorkspace: ({ label }) => call('workspace', 'create', '--cwd', config.repo, '--label', label, '--no-focus').workspace.workspace_id,
     closeWorkspace: (workspaceId) => void call('workspace', 'close', workspaceId),
     removeWorktree: (workspaceId) => void call('worktree', 'remove', '--workspace', workspaceId),
@@ -21,6 +21,11 @@ export function createHerdr(config, env) {
     reportTokens: (workspaceId, tokens) =>
       void call('workspace', 'report-metadata', workspaceId, '--source', SOURCE, ...Object.entries(tokens).flatMap(([name, value]) => ['--token', `${name}=${value}`])),
     renameWorkspace: (workspaceId, label) => void call('workspace', 'rename', workspaceId, label),
+    /** Ids of every workspace in the Herdr session carrying `label` (CAO resolves a session name by exact label, so it must be exactly one). */
+    findWorkspaces: (label) => (call('workspace', 'list').workspaces ?? []).filter((w) => w.label === label).map((w) => w.workspace_id),
+    /** `[{ tab_id, label }]` of a workspace's tabs. */
+    listTabs: (workspaceId) => (call('tab', 'list', '--workspace', workspaceId).tabs ?? []).map(({ tab_id, label }) => ({ tab_id, label })),
+    renameTab: (tabId, label) => void call('tab', 'rename', tabId, label),
     notify: (title, body) => void call('notification', 'show', title, '--body', body),
     /** A new terminal tab in the workspace, started in `path`. */
     openTerminal: ({ workspaceId, path, label }) => void call('tab', 'create', '--workspace', workspaceId, '--cwd', path, '--label', label, '--focus'),
