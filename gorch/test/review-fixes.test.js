@@ -161,7 +161,7 @@ async function blockedAndAnswered(choice) {
 describe('a Scribe that cannot record the decision', () => {
   it('is tried a bounded number of times, then the Task is a Blocked Run again', async () => {
     await blockedAndAnswered(CHOICES.narrow);
-    w.cao.queue({ state: 'completed', last_message: 'no commit' }, { state: 'completed', last_message: 'no commit' }, { state: 'completed', last_message: 'no commit' });
+    w.cao.queue((request) => reportResult(request), (request) => reportResult(request), (request) => reportResult(request));
     for (let i = 0; i < 5; i++) await w.poll();
 
     assert.equal(agents().filter((a) => a === 'scribe').length, 3);

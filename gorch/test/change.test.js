@@ -313,7 +313,7 @@ describe('re-running a Task from Herdr', () => {
     await w.poll();
     assert.notEqual((await rerun()).code, 0); // a worker is still running in the worktree
     const review = w.cao.requests.at(-1);
-    w.cao.finish(review.job_id, reportResult(review));
+    w.cao.finish(review.job_id, reviewer('defects', { defects: ['x'] })(review));
     w.cao.queue(writer('src/api.js', 'v2\n'), reviewer('pass'));
     await w.poll();
     assert.equal(requestsFor('api').map((r) => r.agent.replace('ginflow-', '')).join(), 'implementer,reviewer,implementer,reviewer');
