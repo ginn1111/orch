@@ -1,8 +1,10 @@
 // Stacker: a Task stacked on its dependencies' reviewed work. It starts each Task that can start (its branch and worktree, opened as a Herdr
 // workspace), keeps a started Task on its dependencies' latest reviewed heads, and picks the branch its PR targets.
 //
-//   Start     a Task with no dependencies starts at the shaped commit; one with dependencies waits (WAITING) until every one has passed review,
-//             then its branch takes every dependency's reviewed head: the first head, with the others merged in (`--no-ff`, in graph order).
+//   Start     a Task with no dependencies starts at the shaped commit; one with dependencies waits (WAITING, in its own worktree workspace at
+//             the shaped commit) until every one has passed review, then its worktree is reset to the first head (unless a human committed there: a
+//             Blocked Run, `human_commit_waiting`), and its branch takes every dependency's reviewed head: the first head,
+//             with the others merged in (`--no-ff`, in graph order).
 //   Follow    a Task stacked on work that is not reviewed (blocked, being fixed, re-reviewed, abandoned, or itself held) is held; once every
 //             dependency is reviewed again, their reviewed heads are merged into its branch (a merge, never a rebase: the pushed branch only
 //             moves forward), that commit becomes its base, and its Review Gate runs again.
@@ -13,7 +15,6 @@
 // so `{base}...HEAD` shows only the Task's own changes. Every step is safe to repeat after a crash.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { closeWorkspace } from './cleanup.js';
 import {
   addWaiting,
   begin,
@@ -83,25 +84,6 @@ function ensureTaskWorktree(ctx, ref, base) {
   }
 }
 
-/** A Herdr workspace without a worktree for a Task that cannot start yet, so its WAITING state is visible; null when Herdr refuses. */
-function openWaitingWorkspace(ctx, ref) {
-  try {
-    return ctx.herdr.createWorkspace({ label: taskKey(ref) });
-  } catch (error) {
-    ctx.log(`herdr could not open a waiting workspace for ${taskKey(ref)}: ${error.message}`);
-    return null;
-  }
-}
-
-/** Close the waiting workspace once the Task gets its worktree workspace. */
-function closeWaitingWorkspace(ctx, task) {
-  try {
-    closeWorkspace(ctx, task);
-  } catch (error) {
-    ctx.log(`herdr could not close the waiting workspace of ${taskKey(task)}: ${error.message}`);
-  }
-}
-
 // ---- taking the reviewed heads -------------------------------------------------------------------------------------------------------------
 
 /**
@@ -161,6 +143,19 @@ function takeReviewedHeads(ctx, { path, branch, dependencies }) {
   return { base: target };
 }
 
+/**
+ * Move a WAITING Task's worktree from the shaped commit it was opened at to `start`, its first dependency's reviewed head (`git reset --hard`).
+ * Only while the branch is still where it was opened (or already at `start`: a crash after the reset): a commit a human made there is never
+ * discarded. Returns false then, and the worktree is left as it is.
+ */
+function resetToFirstHead(ctx, waiting, start) {
+  const head = ctx.git.revParse(waiting.branch);
+  if (head === start) return true;
+  if (head !== waiting.openedAt) return false;
+  ctx.git.run('-C', waiting.path, 'reset', '--hard', start);
+  return true;
+}
+
 const headsOf = (dependencies) => dependencies.map((d) => ({ branch: d.branch, head: d.reviewedCommit }));
 
 // ---- the stacker's interface ---------------------------------------------------------------------------------------------------------------
@@ -176,18 +171,22 @@ export function startTasks(ctx) {
       if (existing && existing.phase !== 'waiting') continue;
       const dependencies = dependencyRecords(ctx, handoff.slug, def);
       const pending = dependencyIds(ctx, handoff.slug, def).filter((id, i) => !hasPassedReview(dependencies[i]));
-      if (pending.length > 0) {
-        if (!existing) addWaiting(ctx, { handoff, def, workspaceId: openWaitingWorkspace(ctx, ref) }, pending);
-        continue;
-      }
       const start = dependencies.length === 0 ? handoff.commit : dependencies[0].reviewedCommit;
       try {
-        if (existing) closeWaitingWorkspace(ctx, existing);
-        const { workspaceId, path, branch } = ensureTaskWorktree(ctx, ref, start);
+        if (pending.length > 0) {
+          if (!existing) addWaiting(ctx, { handoff, def }, ensureTaskWorktree(ctx, ref, handoff.commit), handoff.commit, pending);
+          continue;
+        }
+        const { workspaceId, path, branch } = existing ?? ensureTaskWorktree(ctx, ref, start);
+        const depHeads = reviewedHeads(dependencies);
+        if (existing && !resetToFirstHead(ctx, existing, start)) {
+          begin(ctx, { handoff, def }, { base: existing.openedAt, branch, path, workspaceId, depHeads, humanCommit: true });
+          continue;
+        }
         const taken = dependencies.length > 1 ? takeReviewedHeads(ctx, { path, branch, dependencies: headsOf(dependencies) }) : { base: start };
-        begin(ctx, { handoff, def }, { base: taken.base, branch, path, workspaceId, depHeads: reviewedHeads(dependencies), conflict: taken.conflict, commit: start });
+        begin(ctx, { handoff, def }, { base: taken.base, branch, path, workspaceId, depHeads, conflict: taken.conflict, commit: start });
       } catch (error) {
-        ctx.log(`could not start ${key}: ${error.message}`);
+        ctx.log(`could not ${pending.length > 0 ? 'open a workspace for' : 'start'} ${key}: ${error.message}`);
       }
     }
   }
@@ -211,16 +210,6 @@ export function blockDependents(ctx) {
       ctx.log(`could not block ${taskKey(task)} on its abandoned dependency: ${error.message}; will retry on the next poll`);
     }
   }
-}
-
-/**
- * A Task being abandoned by a Follow-up decision has no worktree yet when it never started: give it one on the Parent Branch's shaped
- * commit, where the Scribe drafts the Follow-up Spec. Returns what the Task record takes.
- */
-export function openFollowUpWorktree(ctx, task) {
-  const handoff = ctx.state.handoffs[task.handoffKey];
-  closeWaitingWorkspace(ctx, task);
-  return ensureTaskWorktree(ctx, task, handoff.commit);
 }
 
 /**

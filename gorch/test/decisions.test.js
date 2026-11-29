@@ -387,7 +387,7 @@ describe('abandon', () => {
     await w.poll();
     await w.poll();
 
-    assert.ok(!w.branches().includes('feat/auth-refresh/client'));
+    assert.equal(w.git('rev-parse', 'feat/auth-refresh/client'), w.git('rev-parse', 'shape/auth-refresh')); // never started: still at the shaped commit
     assert.equal(w.cao.requests.filter((r) => r.working_directory.endsWith('/client')).length, 0);
     assert.deepEqual(w.prs(), []);
   });

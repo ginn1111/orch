@@ -18,8 +18,7 @@ import { advanceStep, describeStep } from './cao.js';
 import { BLOCKED_KINDS } from './blocked-run.js';
 import { attemptInbox, CHOICE, CHOICES, DEPENDENCY_ABANDONED_CHOICES, questionState } from './inbox.js';
 import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
-import { openFollowUpWorktree } from './stacker.js';
-import { abandoned, decisionTaken, dependencyDropped, followUpRecorded, manualFixed, scribeDropped, scribeRecorded, scribeWorktreeOpened, taskKey } from './task-lifecycle.js';
+import { abandoned, decisionTaken, dependencyDropped, followUpRecorded, manualFixed, scribeDropped, scribeRecorded, taskKey } from './task-lifecycle.js';
 import { readTaskGraph } from './task-graph.js';
 import { parseFrontmatter } from './yaml.js';
 
@@ -98,7 +97,6 @@ function scribeProblem(ctx, task) {
 }
 
 async function reconcile(ctx, task, scribeRequest) {
-  if (!task.path) scribeWorktreeOpened(ctx, task, openFollowUpWorktree(ctx, task)); // a Task that never started: the Scribe works on its own branch at the shaped commit
   const r = await advanceStep(ctx, task, 'scribe', () => scribeRequest(ctx, task));
   if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('scribe', r)}`);
   const problem = scribeProblem(ctx, task);
