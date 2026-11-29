@@ -85,7 +85,7 @@ When you are done, write ${join(dir, STEP_FILES.result)} as {"status": "done" | 
 `;
 
 /** The step's `result.json` as `{ status, summary }`, or `{ error }` when it is missing or malformed. */
-function readResult(dir) {
+export function readResult(dir) {
   const path = join(dir, STEP_FILES.result);
   if (!existsSync(path)) return { error: 'the step finished without writing result.json' };
   try {
