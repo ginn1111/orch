@@ -1,51 +1,51 @@
-id = "ginflow.orchestrator"
-name = "Ginflow orchestrator"
+id = "orch"
+name = "orch"
 version = "0.1.0"
 min_herdr_version = "0.8.0"
 description = "Turns a Shaped Spec into stacked, reviewed task PRs. Polls Git, CAO, the Plannotator Inbox and GitHub."
 platforms = ["linux", "macos"]
 
-# Long-lived poller: open it once (`herdr plugin pane open --plugin ginflow.orchestrator --entrypoint poller`).
+# Long-lived poller: open it once (`herdr plugin pane open --plugin orch --entrypoint poller`).
 # Startup hooks run once and exit, so they cannot poll.
 [[panes]]
 id = "poller"
-title = "Ginflow poller"
+title = "orch poller"
 placement = "split"
 command = ["node", "bin/watcher.js", "loop"]
 
-# One poll: bind to a key, or call it from a systemd timer / launchd job: `herdr plugin action invoke ginflow.orchestrator.poll`.
+# One poll: bind to a key, or call it from a systemd timer / launchd job: `herdr plugin action invoke orch.poll`.
 [[actions]]
 id = "poll"
-title = "Ginflow: poll now"
-description = "Run one poll of the Ginflow watcher."
+title = "orch: poll now"
+description = "Run one poll of the orch watcher."
 contexts = ["workspace"]
 command = ["node", "bin/watcher.js", "poll"]
 
 # Fix a Task by hand: open a terminal in the worktree of the focused Task workspace (a Blocked Run's *fix it manually*). Bind it to a key:
-#   [[keys.command]] key = "prefix+g" type = "plugin_action" command = "ginflow.orchestrator.attach"
+#   [[keys.command]] key = "prefix+g" type = "plugin_action" command = "orch.attach"
 # After you commit, the next poll runs the Review Gate again.
 [[actions]]
 id = "attach"
-title = "Ginflow: attach a terminal to this Task's worktree"
+title = "orch: attach a terminal to this Task's worktree"
 description = "Open a terminal in the worktree of the focused Ginflow Task."
 contexts = ["workspace"]
 command = ["node", "bin/attach.js"]
 
 # Request a change to a published Task: removes `ready_to_merge`, asks in the Task's Inbox thread and holds every Task stacked on it.
 # Once the fix passes review and the PR is updated, the new reviewed head is merged (never rebased) into each dependent Task, which is reviewed again.
-#   [[keys.command]] key = "prefix+b" type = "plugin_action" command = "ginflow.orchestrator.block"
+#   [[keys.command]] key = "prefix+b" type = "plugin_action" command = "orch.block"
 [[actions]]
 id = "block"
-title = "Ginflow: request a change to this published Task"
+title = "orch: request a change to this published Task"
 description = "Block the focused published Ginflow Task: ready_to_merge off, a question in its Inbox thread, dependents held."
 contexts = ["workspace"]
 command = ["node", "bin/block.js"]
 
 # Force a re-run of the focused Task: it restarts at implementation.
-#   [[keys.command]] key = "prefix+r" type = "plugin_action" command = "ginflow.orchestrator.rerun"
+#   [[keys.command]] key = "prefix+r" type = "plugin_action" command = "orch.rerun"
 [[actions]]
 id = "rerun"
-title = "Ginflow: re-run this Task"
+title = "orch: re-run this Task"
 description = "Restart the focused Ginflow Task at implementation."
 contexts = ["workspace"]
 command = ["node", "bin/rerun.js"]

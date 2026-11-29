@@ -1,8 +1,8 @@
 {
-  "name": "ginflow-orchestrator",
+  "name": "orch",
   "private": true,
   "type": "module",
-  "description": "Ginflow light orchestrator: Herdr plugin that turns a Shaped Spec into reviewed task PRs.",
+  "description": "orch: Herdr plugin that turns a Shaped Spec into reviewed task PRs (the Ginflow light orchestrator).",
   "engines": { "node": ">=20" },
   "scripts": { "test": "node --test" }
 }

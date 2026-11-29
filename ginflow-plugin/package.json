@@ -1,5 +1,5 @@
 {
-  "name": "ginflow-plugin",
+  "name": "orch",
   "private": true,
   "type": "module"
 }
