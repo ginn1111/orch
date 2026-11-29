@@ -296,6 +296,20 @@ describe('re-running a Task from Herdr', () => {
     assert.equal(workspace('client').tokens.state, 'WAITING'); // stacked on work being redone
   });
 
+  it('closes the old agent tabs and starts fresh ones', async () => {
+    await publishedStack();
+    const old = w.stepTabs().map((t) => t.tab_id);
+    assert.equal(old.length, 4); // implementer and reviewer, for each of the two Tasks
+    await rerun();
+    w.cao.queue({ state: 'running' });
+    await w.poll();
+    const now = w.stepTabs().filter((t) => t.workspace_id === workspaceId('api'));
+    assert.equal(now.length, 1);
+    assert.match(now[0].label, /^ginflow-implementer-/);
+    assert.ok(!old.includes(now[0].tab_id));
+    assert.equal(w.stepTabs().filter((t) => t.workspace_id === workspaceId('client')).length, 2); // the other Task's tabs stay
+  });
+
   it('runs the replacement head through review, publishes it, and refreshes the dependent', async () => {
     await publishedStack();
     await rerun();

@@ -26,6 +26,7 @@ export function createHerdr(config, env) {
     /** `[{ tab_id, label }]` of a workspace's tabs. */
     listTabs: (workspaceId) => (call('tab', 'list', '--workspace', workspaceId).tabs ?? []).map(({ tab_id, label }) => ({ tab_id, label })),
     renameTab: (tabId, label) => void call('tab', 'rename', tabId, label),
+    closeTab: (tabId) => void call('tab', 'close', tabId),
     notify: (title, body) => void call('notification', 'show', title, '--body', body),
     /** A new terminal tab in the workspace, started in `path`. */
     openTerminal: ({ workspaceId, path, label }) => void call('tab', 'create', '--workspace', workspaceId, '--cwd', path, '--label', label, '--focus'),

@@ -348,6 +348,13 @@ describe('abandon', () => {
     assert.deepEqual(w.prs(), []);
   });
 
+  it('closes the agent tabs with the workspace', async () => {
+    await blockedThenAnswered(CHOICES.abandon);
+    assert.ok(w.stepTabs().length > 0);
+    await w.poll();
+    assert.deepEqual(w.stepTabs(), []);
+  });
+
   it('acts once: later polls read nothing and resolve nothing again', async () => {
     await blockedThenAnswered(CHOICES.abandon);
     await w.poll();
