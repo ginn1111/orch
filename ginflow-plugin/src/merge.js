@@ -8,7 +8,7 @@ const steps = (ctx, task) => [
   ['retargeted', () => ctx.publisher.retargetPRs({ from: task.branch, to: task.mergedInto })],
   ['worktree', () => removeWorktree(ctx, task)],
   ['workspace', () => closeWorkspace(ctx, task)],
-  ['thread', () => task.inboxThreadId && ctx.inbox.call('resolve_message', { message_id: task.inboxThreadId })],
+  ['thread', () => ctx.inbox.resolveThread(task)],
 ];
 
 /** Run the cleanup steps still pending for a merged Task. */

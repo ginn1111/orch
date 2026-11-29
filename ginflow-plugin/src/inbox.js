@@ -121,6 +121,13 @@ export function createInbox(config, env) {
       if (!reply?.message_id || !reply?.thread_id) throw new InboxRefused('Inbox send_message did not return a message and thread id');
       return { threadId: reply.thread_id, messageId: reply.message_id, cursor: reply.cursor ?? null };
     },
+    /**
+     * Resolve a Task's Inbox thread. Plannotator resolves by message, so this names the latest Blocked Run message (`task.inboxMessageId`),
+     * never the thread id. A Task that never had a Blocked Run has nothing to resolve.
+     */
+    resolveThread(task) {
+      if (task.inboxMessageId) inbox.call('resolve_message', { message_id: task.inboxMessageId });
+    },
   };
   return inbox;
 }

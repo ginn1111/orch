@@ -6,7 +6,7 @@
 // Each `:::question` block of a sent message becomes a question { key, q, prompt, choices, state: 'open', answer: null }; a test plays the
 // Decision Maker with `world.answer()` (state `picked` or `sent`). `read_thread` answers as the real one does: `{ thread: { messages,
 // open_questions }, cursor }`. `after` (a cursor `cur_<message id>`) keeps only later messages; `message_id` adds that message in full;
-// `open_questions` always covers the whole thread. `resolve_message` marks the thread resolved.
+// `open_questions` always covers the whole thread. `resolve_message` marks the thread of that message resolved; an unknown message id is refused (exit 1), as a thread id would be.
 import { readFileSync } from 'node:fs';
 import { argv, readJson, record, writeJson } from './lib.js';
 
@@ -57,7 +57,11 @@ if (action === 'send_message' && !script.responses?.send_message) {
 } else if (action === 'resolve_message' && !script.responses?.resolve_message) {
   const inbox = readJson('inbox.json', { messages: [], threads: {} });
   const message = inbox.messages.find((m) => m.id === input.message_id);
-  inbox.resolved = [...new Set([...(inbox.resolved ?? []), message?.thread_id ?? input.message_id])];
+  if (!message) {
+    process.stderr.write(`no message ${input.message_id}\n`);
+    process.exit(1);
+  }
+  inbox.resolved = [...new Set([...(inbox.resolved ?? []), message.thread_id])];
   writeJson('inbox.json', inbox);
   reply({ ok: true });
 } else reply(script.responses?.[action] ?? { ok: true });

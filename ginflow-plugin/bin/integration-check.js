@@ -80,7 +80,7 @@ const stateDir = join(work, 'state');
 const stateDirForced = join(work, 'state-forced');
 mkdirSync(outDir, { recursive: true });
 
-const made = { threads: new Set(), prs: [], workspaceId: null };
+const made = { messages: new Set(), prs: [], workspaceId: null };
 const responses = []; // { name, mock, real }
 let saved = 0;
 const save = (name, real, mock) => {
@@ -327,7 +327,7 @@ async function inboxChecks(config, task, commit) {
     save('Inbox send_message', first.rawSends[0], 'Inbox send_message');
     threadId = forcedState.inboxThreadId;
     firstMessage = forcedState.blocked.messageId;
-    made.threads.add(threadId);
+    made.messages.add(firstMessage);
     ensure(forcedState.phase === 'blocked', `the Task is in phase ${forcedState.phase}, not blocked`);
     const thread = threadReply(threadId);
     save('Inbox read_thread', thread);
@@ -395,7 +395,7 @@ function snapshot(taskKeyName, threadId) {
 
 async function cleanup() {
   if (args.keep) {
-    console.log(`\n--keep: left in place: ${clone} (branches ${parentBranch}, feat/${slug}/*), Herdr workspace ${made.workspaceId ?? 'none'}, Inbox threads ${[...made.threads].join(', ') || 'none'}, PRs ${made.prs.join(', ') || 'none'}.`);
+    console.log(`\n--keep: left in place: ${clone} (branches ${parentBranch}, feat/${slug}/*), Herdr workspace ${made.workspaceId ?? 'none'}, Inbox threads of messages ${[...made.messages].join(', ') || 'none'}, PRs ${made.prs.join(', ') || 'none'}.`);
     return;
   }
   const step = (name, fn) => {
@@ -418,6 +418,6 @@ async function cleanup() {
     const remote = git('ls-remote', '--heads', 'origin').split('\n').map((l) => l.split('\t')[1]?.replace('refs/heads/', '')).filter((b) => b && (b === parentBranch || b.startsWith(`feat/${slug}/`)));
     if (remote.length > 0) gitBot('push', 'origin', '--delete', ...remote);
   });
-  for (const threadId of made.threads) step(`resolve Inbox thread ${threadId}`, () => inboxProbe.call('resolve_message', { message_id: threadId }));
+  for (const messageId of made.messages) step(`resolve the Inbox thread of message ${messageId}`, () => inboxProbe.call('resolve_message', { message_id: messageId }));
   step('remove the working directory', () => rmSync(work, { recursive: true, force: true }));
 }

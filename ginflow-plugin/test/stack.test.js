@@ -186,7 +186,7 @@ describe('when a human merges a task PR', () => {
 
     const resolves = w.inboxCalls().filter((c) => c.argv[2] === 'resolve_message');
     assert.equal(resolves.length, 1);
-    assert.deepEqual(resolves[0].stdin, { message_id: 'thr_1' });
+    assert.deepEqual(resolves[0].stdin, { message_id: 'msg_1' }); // Plannotator resolves by message: the Blocked Run message, never the thread id
   });
 
   it('does not touch the Inbox for a Task that never blocked', async () => {

@@ -108,7 +108,7 @@ const deleteBranch = (ctx, task) => {
 };
 
 const abandonSteps = (ctx, task) => [
-  ['thread', () => task.inboxThreadId && ctx.inbox.call('resolve_message', { message_id: task.inboxThreadId })],
+  ['thread', () => ctx.inbox.resolveThread(task)],
   ['worktree', () => removeWorktree(ctx, task, { force: true })], // whatever was left in it goes too
   ['workspace', () => closeWorkspace(ctx, task)],
   ['branch', () => deleteBranch(ctx, task)],

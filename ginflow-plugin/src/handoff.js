@@ -25,12 +25,16 @@ export function findShapedCommits(g) {
   return found;
 }
 
-/** The branch where the spec was shaped: first-parent history holds the commit; the default branch loses ties. */
+/**
+ * The branch where the spec was shaped: first-parent history holds the commit. A commit on the default branch's first-parent history was
+ * shaped there, whatever branches were cut from it since, so the default branch is returned and the caller rejects it.
+ */
 function parentBranchOf(g, commit, slug, defaultBranch) {
   const candidates = g
     .lines('branch', '--contains', commit, '--format=%(refname:short)')
     .filter((b) => !b.startsWith(`feat/${slug}/`));
   const own = candidates.filter((b) => g.lines('rev-list', '--first-parent', b).includes(commit));
+  if (own.includes(defaultBranch)) return defaultBranch;
   const pool = own.length > 0 ? own : candidates;
   return pool.sort((a, b) => (a === defaultBranch) - (b === defaultBranch) || a.localeCompare(b))[0] ?? null;
 }

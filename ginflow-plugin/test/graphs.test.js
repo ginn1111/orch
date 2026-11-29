@@ -90,6 +90,16 @@ describe('malformed Task Graph', () => {
     assert.match(w.notifications()[0].body, /shaped on main; shape it on a dedicated branch/);
   });
 
+  it('still rejects a spec shaped on the default branch when another branch was cut from main after it', async () => {
+    w.commit('main', 'docs/shaped/auth-refresh.md', specText({ tasks: [t('a', AC)] }), 'Shape on main');
+    w.git('branch', 'unrelated-feature', 'main');
+    await w.poll();
+
+    assert.deepEqual(w.branches().filter((b) => b.startsWith('feat/')), []);
+    assert.equal(w.cao.requests.length, 0);
+    assert.match(w.notifications()[0].body, /shaped on main/);
+  });
+
   it('accepts a valid diamond graph with dependencies', async () => {
     const tasks = [t('a', ['AC-1']), t('b', ['AC-2'], ['a']), t('c', ['AC-3'], ['a', 'b'])];
     w.shape({ text: specText({ tasks }) });

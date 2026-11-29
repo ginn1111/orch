@@ -195,6 +195,7 @@ export function postBlock(ctx, task) {
   const { reply, summary } = sent;
   const pending = task.pendingBlock;
   task.inboxThreadId = reply.threadId;
+  task.inboxMessageId = reply.messageId;
   task.blocked = { kind: pending.kind, commit: pending.commit, messageId: reply.messageId, cursor: reply.cursor, findings: pending.findings };
   delete task.pendingBlock;
   task.phase = 'blocked';
