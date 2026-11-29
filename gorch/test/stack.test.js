@@ -23,7 +23,7 @@ const stacked = () =>
       { id: 'client', title: 'Silent client refresh', dependsOn: ['api'], acceptance: ['AC-3'] },
     ],
   });
-const workspaceOf = (id) => w.workspaces().find((ws) => ws.label.startsWith(`auth-refresh/${id} `));
+const workspaceOf = (id) => w.workspaces().find((ws) => ws.label === `auth-refresh/${id}`);
 const prFor = (head) => w.prs().find((pr) => pr.head === head);
 const scribe = (request) => {
   const dir = request.working_directory;
@@ -45,7 +45,7 @@ describe('a Task with one dependency waits', () => {
     assert.ok(w.cao.requests.every((r) => r.working_directory.endsWith('/api')));
     const waiting = workspaceOf('client');
     assert.equal(waiting.tokens.state, 'WAITING');
-    assert.match(waiting.label, /auth-refresh\/client \[WAITING\]/);
+    assert.equal(waiting.label, 'auth-refresh/client');
   });
 
   it('keeps waiting while the dependency is a Blocked Run, across polls', async () => {

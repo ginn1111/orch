@@ -30,7 +30,6 @@ import {
   taskKey,
   taskRef,
   taskWorktree,
-  workspaceLabel,
 } from './task-lifecycle.js';
 
 // ---- dependencies --------------------------------------------------------------------------------------------------------------------------
@@ -69,7 +68,7 @@ function ensureTaskWorktree(ctx, ref, base) {
   const { git, herdr, log, config } = ctx;
   const branch = taskBranch(ref);
   const path = taskWorktree(config, ref);
-  const label = workspaceLabel(ref, 'EXECUTING');
+  const label = taskKey(ref);
   ignoreWorktreesDir(git);
   try {
     const workspaceId = existsSync(path) ? herdr.openWorktree({ path, label }) : herdr.createWorktree({ branch, base, path, label });
@@ -87,7 +86,7 @@ function ensureTaskWorktree(ctx, ref, base) {
 /** A Herdr workspace without a worktree for a Task that cannot start yet, so its WAITING state is visible; null when Herdr refuses. */
 function openWaitingWorkspace(ctx, ref) {
   try {
-    return ctx.herdr.createWorkspace({ label: workspaceLabel(ref, 'WAITING') });
+    return ctx.herdr.createWorkspace({ label: taskKey(ref) });
   } catch (error) {
     ctx.log(`herdr could not open a waiting workspace for ${taskKey(ref)}: ${error.message}`);
     return null;

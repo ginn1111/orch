@@ -79,7 +79,8 @@ function reportRejections(ctx) {
     const name = handoff.path.replace(/^.*\//, '').replace(/\.md$/, '');
     try {
       handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} [REJECTED]` });
-      ctx.herdr.showState(handoff.workspaceId, 'REJECTED', `${name} [REJECTED: ${handoff.rejected}]`);
+      ctx.herdr.reportTokens(handoff.workspaceId, { state: 'REJECTED' });
+      ctx.herdr.renameWorkspace(handoff.workspaceId, `${name} [REJECTED: ${handoff.rejected}]`);
       ctx.herdr.notify(`Spec ${name} rejected`, `${handoff.rejected}. ${REJECTION_REMEDY}`);
       handoff.reported = true;
     } catch (error) {

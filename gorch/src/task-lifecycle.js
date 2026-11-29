@@ -24,7 +24,6 @@ export const taskRef = (handoff, def) => ({ slug: handoff.slug, taskId: def.id }
 export const taskKey = ({ slug, taskId }) => `${slug}/${taskId}`;
 export const taskBranch = ({ slug, taskId }) => `feat/${slug}/${taskId}`;
 export const taskWorktree = (config, { slug, taskId }) => join(config.repo, '.worktrees', slug, taskId);
-export const workspaceLabel = (ref, state) => `${taskKey(ref)} [${state}]`;
 const handoffKeyOf = (handoff) => `${handoff.commit}:${handoff.path}`;
 
 // ---- phases --------------------------------------------------------------------------------------------------------------------------------
@@ -297,7 +296,7 @@ export function dependencyDropped(ctx, task, ids) {
 /** A Task with no worktree yet got one for the Scribe (a Follow-up decision): the Scribe's commit is judged against its head. */
 export function scribeWorktreeOpened(ctx, task, { workspaceId, path, branch }) {
   Object.assign(task, { workspaceId, path, branch });
-  delete task.reportedState; // the new workspace shows the state afresh
+  delete task.reportedTokens; // the new workspace shows the state afresh
   task.decision.headBefore = ctx.git.revParse(branch);
   changed(ctx, task, `worktree opened for the Scribe at ${task.decision.headBefore.slice(0, 8)}`);
 }
@@ -365,14 +364,28 @@ export function refreshed(ctx, task, { base, depHeads }) {
 
 // ---- display -------------------------------------------------------------------------------------------------------------------------------
 
-/** Push the Task's state to its workspace: the token for sidebar rows, and the label, which shows everywhere. Once per change of state. */
+/** The tokens a Task Workspace shows: `$state`, `$step` (the running role), `$loop` (n of max) and `$pr`; `-` for what the Task has not got. */
+function taskTokens(ctx, task, state) {
+  let maxLoops = '?';
+  try {
+    maxLoops = ctx.specs.ofTask(task).protocol.workflow.max_review_loops;
+  } catch {
+    // the spec is gone from the Parent Branch: show the loop without its limit
+  }
+  return { state, step: task.step?.role ?? '-', loop: task.loop ? `${task.loop}/${maxLoops}` : '-', pr: task.prUrl ?? '-' };
+}
+
+/** Push the Task's tokens to its workspace, once per change; the label never changes. A Herdr failure is retried next poll. */
 export function reportTaskState(ctx, task) {
   if (!task.workspaceId) return;
   const state = stateOf(task);
-  if (!state || task.reportedState === state) return;
+  if (!state) return;
+  const tokens = taskTokens(ctx, task, state);
+  const reported = JSON.stringify(tokens);
+  if (task.reportedTokens === reported) return;
   try {
-    ctx.herdr.showState(task.workspaceId, state, workspaceLabel(task, state));
-    task.reportedState = state;
+    ctx.herdr.reportTokens(task.workspaceId, tokens);
+    task.reportedTokens = reported;
     ctx.save();
   } catch (error) {
     ctx.log(`could not report ${state} for ${taskKey(task)}: ${error.message}`);
