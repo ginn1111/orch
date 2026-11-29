@@ -11,7 +11,7 @@ export function removeWorktree(ctx, task, { force = false } = {}) {
       ctx.log(`herdr could not remove the worktree of ${task.branch}: ${error.message}; using git`);
     }
   }
-  if (task.path && existsSync(task.path)) ctx.g.git('worktree', 'remove', ...(force ? ['--force'] : []), task.path);
+  if (task.path && existsSync(task.path)) ctx.git.run('worktree', 'remove', ...(force ? ['--force'] : []), task.path);
 }
 
 /** Close the Task's Herdr workspace; one that is already gone (closed together with its worktree) counts as closed. */

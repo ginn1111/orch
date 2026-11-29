@@ -71,8 +71,8 @@ const id = Date.now().toString(36);
 const slug = `ic-${id}`;
 const parentBranch = `ginflow-check/${id}/parent`;
 const taskId = 't1';
-const key = taskKey(slug, taskId);
-const forcedKey = taskKey(slug, 't1-forced');
+const key = taskKey({ slug, taskId });
+const forcedKey = taskKey({ slug, taskId: 't1-forced' });
 const work = mkdtempSync(join(tmpdir(), 'ginflow-check-'));
 const outDir = args.out ?? mkdtempSync(join(tmpdir(), 'ginflow-check-responses-'));
 const clone = join(work, 'sandbox');
@@ -138,10 +138,10 @@ try {
   console.log(`Integration check ${slug}: sandbox ${cfg.sandboxRepo}, working directory ${work}\n`);
   gitCloneAndShape();
   const config = configFor(stateDir);
-  const g = createGit(clone, envWithoutToken(), envWithToken(config));
+  const repoGit = createGit(clone, envWithoutToken(), envWithToken(config));
   // Old shaped specs in the sandbox's history are not ours: mark them handled so the poll starts only the throwaway Task.
   const handoffs = {};
-  for (const { commit, path } of findShapedCommits(g).filter((f) => f.path !== `docs/shaped/${slug}.md`)) handoffs[`${commit}:${path}`] = { rejected: 'before the integration check', reported: true, path };
+  for (const { commit, path } of findShapedCommits(repoGit).filter((f) => f.path !== `docs/shaped/${slug}.md`)) handoffs[`${commit}:${path}`] = { rejected: 'before the integration check', reported: true, path };
   saveState(stateDir, { handoffs, tasks: {} });
   const shapedCommit = git('rev-parse', 'HEAD~1');
 
@@ -332,7 +332,7 @@ async function inboxChecks(config, task, commit) {
     const thread = threadReply(threadId);
     save('Inbox read_thread', thread);
     ensure(agentMessages(thread) === 1, `the thread holds ${agentMessages(thread)} messages from the plugin, not 1`);
-    return `thread ${threadId} "${threadName(slug, 't1-forced')}", message ${firstMessage}${first.rawSends[0].url ? `, ${first.rawSends[0].url}` : ''}`;
+    return `thread ${threadId} "${threadName({ slug, taskId: 't1-forced' })}", message ${firstMessage}${first.rawSends[0].url ? `, ${first.rawSends[0].url}` : ''}`;
   });
 
   await check('A re-run does not post the Blocked Run twice', () => {

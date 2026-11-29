@@ -10,13 +10,13 @@ export const renderTemplate = (template, values) => template.replace(/\{\{(\w+)\
 /** A PR as `{ url, number }`, from the URL `gh` prints for it. */
 const prRef = (url) => ({ url, number: Number(url.match(/\/pull\/(\d+)/)?.[1]) });
 
-export function createPublisher(config, g, ghEnv) {
+export function createPublisher(config, git, ghEnv) {
   const gh = (args, input) => run('gh', args, { cwd: config.repo, env: ghEnv, input });
   return {
     /** Push the reviewed `commit` as the Task branch, never the branch tip (it may have moved during the review); push the Stack Base only when origin lacks it, so the PR has a base to target. */
     pushForPR({ branch, commit, stackBase }) {
-      if (g.git('ls-remote', '--heads', 'origin', stackBase) === '') g.push(stackBase);
-      g.push(`${commit}:refs/heads/${branch}`);
+      if (git.run('ls-remote', '--heads', 'origin', stackBase) === '') git.push(stackBase);
+      git.push(`${commit}:refs/heads/${branch}`);
     },
     /**
      * Bring origin's Parent Branch up to date for the Parent PR: push the local branch when origin lacks it or is strictly behind it, never
@@ -25,12 +25,12 @@ export function createPublisher(config, g, ghEnv) {
      */
     syncParentBranch(parentBranch) {
       const ref = `refs/remotes/origin/${parentBranch}`;
-      const onOrigin = g.git('ls-remote', '--heads', 'origin', parentBranch) !== '';
-      if (!onOrigin) g.push(parentBranch);
-      g.fetch(`+refs/heads/${parentBranch}:${ref}`);
-      if (onOrigin && g.revParse(ref) !== g.revParse(parentBranch) && g.try('merge-base', '--is-ancestor', ref, parentBranch) !== null) {
-        g.push(parentBranch);
-        g.fetch(`+refs/heads/${parentBranch}:${ref}`);
+      const onOrigin = git.run('ls-remote', '--heads', 'origin', parentBranch) !== '';
+      if (!onOrigin) git.push(parentBranch);
+      git.fetch(`+refs/heads/${parentBranch}:${ref}`);
+      if (onOrigin && git.revParse(ref) !== git.revParse(parentBranch) && git.isAncestor(ref, parentBranch)) {
+        git.push(parentBranch);
+        git.fetch(`+refs/heads/${parentBranch}:${ref}`);
       }
       return ref;
     },

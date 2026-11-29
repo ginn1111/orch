@@ -3,8 +3,6 @@
 import { parentBranchDrift, renderDrift } from './drift.js';
 import { verdictInstructions } from './verdict.js';
 
-const MAX_DIFF_CHARS = 200_000;
-
 export const list = (items) => items.map((c) => `- ${c}`).join('\n');
 
 const request = (protocol, role, task, prompt) => ({ agent: role.agent, provider: role.provider, workingDirectory: task.path, timeoutSeconds: protocol.workflow.step_timeout_seconds, prompt });
@@ -19,9 +17,8 @@ export function implementerRequest(ctx, task) {
 export function reviewerRequest(ctx, task, commit) {
   const { handoff, specRevision, def, criteria, protocol } = ctx.specs.ofTask(task);
   const range = `${task.base}...HEAD`;
-  const drift = parentBranchDrift(ctx.g, { slug: task.slug, parentBranch: handoff.parentBranch, shapedCommit: handoff.commit });
-  let diff = ctx.g.git('diff', `${task.base}...${commit}`);
-  if (diff.length > MAX_DIFF_CHARS) diff = `${diff.slice(0, MAX_DIFF_CHARS)}\n... diff truncated; run \`git diff ${range}\` for the rest`;
+  const drift = parentBranchDrift(ctx.git, { slug: task.slug, parentBranch: handoff.parentBranch, shapedCommit: handoff.commit });
+  const diff = ctx.git.cappedDiff(`${task.base}...${commit}`, `git diff ${range}`);
   return request(
     protocol,
     protocol.workflow.roles.reviewer,

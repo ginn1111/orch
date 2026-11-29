@@ -8,14 +8,14 @@ import { join } from 'node:path';
 import { focusedTask } from './attach.js';
 import { CHOICES } from './inbox.js';
 import { loadState } from './state.js';
-import { block, isBlockable, isRerunnable, keyOf, rerun } from './task-lifecycle.js';
+import { block, isBlockable, isRerunnable, rerun, taskKey } from './task-lifecycle.js';
 
 const REQUESTS = 'requests.jsonl';
 const CLAIMED = 'requests.processing.jsonl';
 
 /** Why `action` cannot be applied to `task` now, or null. */
 export const requestProblem = (action, task) => {
-  const key = keyOf(task);
+  const key = taskKey(task);
   if (action === 'block') return isBlockable(task) ? null : `${key} is ${task.phase}: only a published Task can be blocked`;
   if (action === 'rerun') {
     if (task.step) return `${key} has a ${task.step.role} step running: wait for it to finish, then re-run`; // a second step would share its worktree
@@ -30,7 +30,7 @@ export function requestChange(config, action, env = process.env, args = []) {
   const problem = requestProblem(action, task);
   if (problem) throw new Error(problem);
   mkdirSync(config.stateDir, { recursive: true });
-  appendFileSync(join(config.stateDir, REQUESTS), `${JSON.stringify({ action, task: keyOf(task) })}\n`);
+  appendFileSync(join(config.stateDir, REQUESTS), `${JSON.stringify({ action, task: taskKey(task) })}\n`);
   return task;
 }
 

@@ -18,7 +18,7 @@ import { createPublisher, renderTemplate } from './publisher.js';
 import { createSpecs } from './spec.js';
 import { blockDependents, followDependencies, pullRequestTarget, startTasks, takePublishedBranch } from './stacker.js';
 import { acquireLock, loadState, saveState } from './state.js';
-import { block, implemented, isDeciding, keyOf, loopBack, postBlock, publish, reportTaskState } from './task-lifecycle.js';
+import { block, implemented, isDeciding, loopBack, postBlock, publish, reportTaskState, taskKey } from './task-lifecycle.js';
 import { readTaskGraph } from './task-graph.js';
 import { decide, parseVerdict } from './verdict.js';
 
@@ -28,7 +28,7 @@ export function createContext(config, log = console.log) {
   const state = loadState(config.stateDir);
   return {
     config,
-    g: git,
+    git,
     state,
     log,
     save: () => saveState(config.stateDir, state),
@@ -42,8 +42,8 @@ export function createContext(config, log = console.log) {
 
 /** Hand off every new shaped commit. A spec shaped on the default branch, or with a malformed Task Graph, is rejected: nothing starts. */
 function handOff(ctx) {
-  for (const found of detectHandoffs(ctx.g, ctx.state, ctx.config)) {
-    const graph = readTaskGraph(ctx.g.show(found.commit, found.path));
+  for (const found of detectHandoffs(ctx.git, ctx.state, ctx.config)) {
+    const graph = readTaskGraph(ctx.git.show(found.commit, found.path));
     const record = { slug: found.slug, parentBranch: found.parentBranch, commit: found.commit, path: found.path };
     const rejected =
       found.parentBranch === ctx.config.defaultBranch
@@ -57,7 +57,7 @@ function handOff(ctx) {
       ctx.save();
       continue;
     }
-    ctx.state.handoffs[found.key] = { ...record, specRevision: ctx.g.revParse(`${found.commit}:${found.path}`) };
+    ctx.state.handoffs[found.key] = { ...record, specRevision: ctx.git.revParse(`${found.commit}:${found.path}`) };
     ctx.save();
     ctx.log(`handed off ${found.path} at ${found.commit.slice(0, 8)}; Parent Branch ${found.parentBranch}`);
   }
@@ -70,8 +70,7 @@ function reportRejections(ctx) {
     const name = handoff.path.replace(/^.*\//, '').replace(/\.md$/, '');
     try {
       handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} [REJECTED]` });
-      ctx.herdr.reportState(handoff.workspaceId, 'REJECTED');
-      ctx.herdr.rename(handoff.workspaceId, `${name} [REJECTED: ${handoff.rejected}]`);
+      ctx.herdr.showState(handoff.workspaceId, 'REJECTED', `${name} [REJECTED: ${handoff.rejected}]`);
       ctx.herdr.notify(`Spec ${name} rejected`, handoff.rejected);
       handoff.reported = true;
     } catch (error) {
@@ -95,7 +94,7 @@ function publishReviewed(ctx, task, commit, verdict) {
       commit,
       spec_revision: specRevision,
       base: task.base,
-      drift: renderDrift(parentBranchDrift(ctx.g, { slug: task.slug, parentBranch: handoff.parentBranch, shapedCommit: handoff.commit })),
+      drift: renderDrift(parentBranchDrift(ctx.git, { slug: task.slug, parentBranch: handoff.parentBranch, shapedCommit: handoff.commit })),
     });
     const mergeAfter = target.mergeAfter.length > 0 ? `Merge after: ${target.mergeAfter.join(', ')}\n\n` : '';
     return ctx.publisher.publishTaskPR({ branch: task.branch, base: target.base, title: `[${task.slug}/${def.id}] ${def.title}`, body: `${mergeAfter}${body}` });
@@ -109,11 +108,11 @@ function publishReviewed(ctx, task, commit, verdict) {
 async function review(ctx, task) {
   if (task.step?.role !== 'reviewer') {
     const taken = takePublishedBranch(ctx, task);
-    if (taken) return void block(ctx, task, dependencyConflictBlock(taken.conflict), ctx.g.revParse(task.branch));
+    if (taken) return void block(ctx, task, dependencyConflictBlock(taken.conflict), ctx.git.revParse(task.branch));
   }
-  const commit = ctx.g.revParse(task.branch);
+  const commit = ctx.git.revParse(task.branch);
   const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
-  if (r.status !== 'completed') return void ctx.log(`${keyOf(task)}: ${describeStep('reviewer', r)}`);
+  if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('reviewer', r)}`);
   const { specRevision, protocol } = ctx.specs.ofTask(task);
   const verdict = parseVerdict(r.lastMessage);
   const maxLoops = protocol.workflow.max_review_loops;
@@ -132,7 +131,7 @@ async function advanceTask(ctx, task) {
   for (;;) {
     if (task.phase === 'implement') {
       const r = await advanceStep(ctx, task, 'implementer', () => implementerRequest(ctx, task));
-      if (r.status !== 'completed') return void ctx.log(`${keyOf(task)}: ${describeStep('implementer', r)}`);
+      if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('implementer', r)}`);
       implemented(ctx, task);
     }
     if (task.phase !== 'review') break;

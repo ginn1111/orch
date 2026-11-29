@@ -18,7 +18,7 @@ import { advanceStep, describeStep } from './cao.js';
 import { CHOICES, DEPENDENCY_ABANDONED_CHOICES, InboxError, questionState } from './inbox.js';
 import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
 import { openFollowUpWorktree } from './stacker.js';
-import { abandoned, decisionTaken, dependencyDropped, followUpRecorded, keyOf, manualFixed, scribeDropped, scribeRecorded, scribeWorktreeOpened } from './task-lifecycle.js';
+import { abandoned, decisionTaken, dependencyDropped, followUpRecorded, manualFixed, scribeDropped, scribeRecorded, scribeWorktreeOpened, taskKey } from './task-lifecycle.js';
 import { readTaskGraph } from './task-graph.js';
 import { parseFrontmatter } from './yaml.js';
 
@@ -55,7 +55,7 @@ function checkDecision(ctx, task) {
     questions = readAnswers(ctx, task);
   } catch (error) {
     if (!(error instanceof InboxError)) throw error;
-    ctx.log(`${keyOf(task)}: ${error.message}; the thread will be read again on the next poll`);
+    ctx.log(`${taskKey(task)}: ${error.message}; the thread will be read again on the next poll`);
     return;
   }
   if (!questions) return;
@@ -64,14 +64,14 @@ function checkDecision(ctx, task) {
   if (task.blocked.kind === 'dependency_abandoned') {
     // Only the three choices count: an answer that picks none of them decides nothing.
     const chosen = ['abandon', 'dropDependency', 'followUp'].find((name) => picked.includes(normalizeChoice(CHOICES[name])));
-    if (!chosen) return void ctx.log(`${keyOf(task)}: the answer picks none of ${DEPENDENCY_ABANDONED_CHOICES.join(', ')}; waiting for one`);
+    if (!chosen) return void ctx.log(`${taskKey(task)}: the answer picks none of ${DEPENDENCY_ABANDONED_CHOICES.join(', ')}; waiting for one`);
     const abandonedIds = task.blocked.findings.map((f) => f.replace(/^Abandoned dependency: /, ''));
     if (chosen === 'dropDependency') {
       try {
         ctx.inbox.resolveThread(task);
       } catch (error) {
         if (!(error instanceof InboxError)) throw error;
-        return void ctx.log(`${keyOf(task)}: ${error.message}; the decision will be applied on the next poll`);
+        return void ctx.log(`${taskKey(task)}: ${error.message}; the decision will be applied on the next poll`);
       }
       return void dependencyDropped(ctx, task, abandonedIds);
     }
@@ -85,11 +85,11 @@ function checkDecision(ctx, task) {
 function scribeProblem(ctx, task) {
   const { headBefore } = task.decision;
   const handoff = ctx.state.handoffs[task.handoffKey];
-  const head = ctx.g.revParse(task.branch);
+  const head = ctx.git.revParse(task.branch);
   if (head === headBefore) return 'it made no commit';
-  const outside = ctx.g.lines('diff', '--name-only', `${headBefore}..${head}`).filter((path) => !path.startsWith('docs/shaped/'));
+  const outside = ctx.git.lines('diff', '--name-only', `${headBefore}..${head}`).filter((path) => !path.startsWith('docs/shaped/'));
   if (outside.length > 0) return `it changed files outside docs/shaped: ${outside.join(', ')}`;
-  const changed = ctx.g
+  const changed = ctx.git
     .lines('diff', '--no-renames', '--name-status', `${headBefore}..${head}`, '--', 'docs/shaped')
     .map((line) => line.split('\t'))
     .map(([status, path]) => ({ status, path }));
@@ -97,10 +97,10 @@ function scribeProblem(ctx, task) {
   if (task.decision.choice === 'followup' && !changed.some(({ status, path }) => status === 'A' && path !== handoff.path)) return 'it drafted no Follow-up Spec (a new file under docs/shaped)';
   for (const { status, path } of changed) {
     if (path === handoff.path) {
-      const graph = status === 'D' ? { ok: false, reason: 'the spec was deleted' } : readTaskGraph(ctx.g.show(head, path));
+      const graph = status === 'D' ? { ok: false, reason: 'the spec was deleted' } : readTaskGraph(ctx.git.show(head, path));
       if (!graph.ok) return `the spec is no longer a valid Task Graph: ${graph.reason}`;
       if (graph.spec.slug !== task.slug || !graph.spec.tasks.some((t) => t.id === task.taskId)) return 'the spec lost its slug or this Task';
-    } else if (parseFrontmatter(ctx.g.show(head, path) ?? '')?.data.status !== 'draft') {
+    } else if (parseFrontmatter(ctx.git.show(head, path) ?? '')?.data.status !== 'draft') {
       return `${path} is not a draft: a Follow-up Spec stays \`status: draft\` until a human marks it shaped on its own branch`;
     }
   }
@@ -110,28 +110,28 @@ function scribeProblem(ctx, task) {
 async function reconcile(ctx, task, scribeRequest) {
   if (!task.path) scribeWorktreeOpened(ctx, task, openFollowUpWorktree(ctx, task)); // a Task that never started: the Scribe works on its own branch at the shaped commit
   const r = await advanceStep(ctx, task, 'scribe', () => scribeRequest(ctx, task));
-  if (r.status !== 'completed') return void ctx.log(`${keyOf(task)}: ${describeStep('scribe', r)}`);
+  if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('scribe', r)}`);
   const problem = scribeProblem(ctx, task);
   if (!problem) return task.decision.choice === 'followup' ? followUpRecorded(ctx, task) : scribeRecorded(ctx, task);
-  ctx.g.git('-C', task.path, 'reset', '--hard', task.decision.headBefore);
+  ctx.git.run('-C', task.path, 'reset', '--hard', task.decision.headBefore);
   scribeDropped(ctx, task, problem);
 }
 
 /** Fix manually: a new commit on the Task branch (made by the human in its worktree) runs the Review Gate again. */
 function watchManualFix(ctx, task) {
   const { headBefore } = task.decision;
-  const head = ctx.g.revParse(task.branch);
+  const head = ctx.git.revParse(task.branch);
   if (head === headBefore) return;
   // A dependency conflict never had a base: the human's merge commit (the conflict resolved) is the base, or the first dependency's head when they made none.
-  const base = task.base ?? ctx.g.lines('rev-list', '--first-parent', '--merges', '--reverse', `${headBefore}..${head}`)[0] ?? headBefore;
+  const base = task.base ?? ctx.git.lines('rev-list', '--first-parent', '--merges', '--reverse', `${headBefore}..${head}`)[0] ?? headBefore;
   manualFixed(ctx, task, { head, base });
 }
 
 const deleteBranch = (ctx, task) => {
   if (!task.branch) return;
-  if (task.decision?.keepBranch) return ctx.log(`${keyOf(task)}: ${task.branch} holds the draft Follow-up Spec; the branch is left in place`);
-  if (task.prUrl) return ctx.log(`${keyOf(task)}: ${task.branch} was published; the branch is left in place`);
-  if (ctx.g.try('rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}`) !== null) ctx.g.git('branch', '-D', task.branch);
+  if (task.decision?.keepBranch) return ctx.log(`${taskKey(task)}: ${task.branch} holds the draft Follow-up Spec; the branch is left in place`);
+  if (task.prUrl) return ctx.log(`${taskKey(task)}: ${task.branch} was published; the branch is left in place`);
+  if (ctx.git.try('rev-parse', '--verify', '--quiet', `refs/heads/${task.branch}`) !== null) ctx.git.run('branch', '-D', task.branch);
 };
 
 const abandonSteps = (ctx, task) => [

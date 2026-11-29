@@ -4,7 +4,7 @@
 // dependency's branch only counts once that branch itself reached the Parent Branch. A task PR squash- or rebase-merged at its reviewed head
 // counts through the commit GitHub's merge made (`task.mergeCommit`). The plugin never merges or approves anything; a human does.
 // Its state shows in a Herdr workspace of its own per spec: `{slug} [PARENT_PR_DRAFT]`, then `[PARENT_PR_READY]`.
-import { hasPassedReview, taskKey } from './task-lifecycle.js';
+import { hasPassedReview, taskKey, taskRef } from './task-lifecycle.js';
 
 const parentPrBody = ({ handoff, spec, entries, base }) =>
   `## ${spec.slug}: Parent PR
@@ -21,7 +21,7 @@ Opened as a draft by the Ginflow orchestrator once every remaining Task had a re
 export function syncParentPr(ctx, handoff) {
   if (handoff.rejected || handoff.parentPr?.ready || handoff.parentPr?.closed) return;
   const spec = ctx.specs.shaped(handoff);
-  const entries = spec.tasks.map((def) => ({ def, task: ctx.state.tasks[taskKey(handoff.slug, def.id)] })).filter(({ task }) => task?.phase !== 'abandoned');
+  const entries = spec.tasks.map((def) => ({ def, task: ctx.state.tasks[taskKey(taskRef(handoff, def))] })).filter(({ task }) => task?.phase !== 'abandoned');
   if (entries.length === 0 || !entries.every(({ task }) => hasPassedReview(task))) return;
 
   const base = ctx.config.defaultBranch;
@@ -45,7 +45,7 @@ export function syncParentPr(ctx, handoff) {
     if (handoff.parentPr.ready || handoff.parentPr.closed) return;
   }
 
-  const contains = (rev) => ctx.g.try('merge-base', '--is-ancestor', rev, originRef) !== null;
+  const contains = (rev) => ctx.git.isAncestor(rev, originRef);
   const contained = entries.every(({ task }) => task.reviewedCommit && (contains(task.reviewedCommit) || (task.mergeCommit && task.mergedHead === task.reviewedCommit && contains(task.mergeCommit))));
   if (!contained) return;
   ctx.publisher.markParentPRReady(handoff.parentPr.number);
@@ -63,8 +63,7 @@ export function reportParentPrState(ctx, handoff) {
   if (!state || handoff.parentPr.reportedState === state) return;
   try {
     handoff.parentPr.workspaceId ??= ctx.herdr.createWorkspace({ label: `${handoff.slug} [${state}]` });
-    ctx.herdr.reportState(handoff.parentPr.workspaceId, state);
-    ctx.herdr.rename(handoff.parentPr.workspaceId, `${handoff.slug} [${state}]`);
+    ctx.herdr.showState(handoff.parentPr.workspaceId, state, `${handoff.slug} [${state}]`);
     handoff.parentPr.reportedState = state;
     ctx.save();
   } catch (error) {

@@ -28,6 +28,7 @@ import {
   startRefresh,
   taskBranch,
   taskKey,
+  taskRef,
   taskWorktree,
   workspaceLabel,
 } from './task-lifecycle.js';
@@ -36,12 +37,12 @@ import {
 
 /** The ids `def` depends on, in graph order, without the ones a Decision Maker dropped (`task.droppedDeps`, after `dependency_abandoned`). */
 const dependencyIds = (ctx, slug, def) => {
-  const dropped = ctx.state.tasks[taskKey(slug, def.id)]?.droppedDeps ?? [];
+  const dropped = ctx.state.tasks[taskKey({ slug, taskId: def.id })]?.droppedDeps ?? [];
   return def.dependsOn.filter((id) => !dropped.includes(id));
 };
 
 /** The state records of the Tasks `def` depends on, in graph order (undefined for one not started yet). */
-const dependencyRecords = (ctx, slug, def) => dependencyIds(ctx, slug, def).map((id) => ctx.state.tasks[taskKey(slug, id)]);
+const dependencyRecords = (ctx, slug, def) => dependencyIds(ctx, slug, def).map((taskId) => ctx.state.tasks[taskKey({ slug, taskId })]);
 
 const defOf = (ctx, task) => ctx.specs.shaped(ctx.state.handoffs[task.handoffKey]).tasks.find((t) => t.id === task.taskId);
 
@@ -54,8 +55,8 @@ const isHeld = (ctx, task) => dependencyRecords(ctx, task.slug, defOf(ctx, task)
 // ---- worktrees and workspaces --------------------------------------------------------------------------------------------------------------
 
 /** Keep `.worktrees/` out of the main checkout's status, without touching tracked files. */
-function ignoreWorktreesDir(g) {
-  const exclude = join(g.git('rev-parse', '--git-path', 'info/exclude').replace(/^(?!\/)/, `${g.repo}/`));
+function ignoreWorktreesDir(git) {
+  const exclude = join(git.run('rev-parse', '--git-path', 'info/exclude').replace(/^(?!\/)/, `${git.repo}/`));
   const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
   if (!current.split('\n').includes('/.worktrees/')) appendFileSync(exclude, `${current.endsWith('\n') || current === '' ? '' : '\n'}/.worktrees/\n`);
 }
@@ -64,31 +65,31 @@ function ignoreWorktreesDir(g) {
  * Ensure the Task's worktree on `feat/{slug}/{task_id}` exists at `base` and is open in Herdr. Safe to repeat after a crash.
  * Fallback when the Herdr CLI refuses (not running, or no worktree support): a plain `git worktree`, no workspace.
  */
-function ensureTaskWorktree(ctx, { slug, taskId, base }) {
-  const { g, herdr, log, config } = ctx;
-  const branch = taskBranch(slug, taskId);
-  const path = taskWorktree(config, slug, taskId);
-  const label = workspaceLabel(slug, taskId, 'EXECUTING');
-  ignoreWorktreesDir(g);
+function ensureTaskWorktree(ctx, ref, base) {
+  const { git, herdr, log, config } = ctx;
+  const branch = taskBranch(ref);
+  const path = taskWorktree(config, ref);
+  const label = workspaceLabel(ref, 'EXECUTING');
+  ignoreWorktreesDir(git);
   try {
     const workspaceId = existsSync(path) ? herdr.openWorktree({ path, label }) : herdr.createWorktree({ branch, base, path, label });
     return { workspaceId, path, branch };
   } catch (error) {
     log(`herdr could not provide a worktree workspace for ${branch}: ${error.message}; falling back to a plain git worktree`);
     if (!existsSync(path)) {
-      const exists = g.try('rev-parse', '--verify', '--quiet', `refs/heads/${branch}`) !== null;
-      g.git('worktree', 'add', ...(exists ? [path, branch] : ['-b', branch, path, base]));
+      const exists = git.try('rev-parse', '--verify', '--quiet', `refs/heads/${branch}`) !== null;
+      git.run('worktree', 'add', ...(exists ? [path, branch] : ['-b', branch, path, base]));
     }
     return { workspaceId: null, path, branch };
   }
 }
 
 /** A Herdr workspace without a worktree for a Task that cannot start yet, so its WAITING state is visible; null when Herdr refuses. */
-function openWaitingWorkspace(ctx, { slug, taskId }) {
+function openWaitingWorkspace(ctx, ref) {
   try {
-    return ctx.herdr.createWorkspace({ label: workspaceLabel(slug, taskId, 'WAITING') });
+    return ctx.herdr.createWorkspace({ label: workspaceLabel(ref, 'WAITING') });
   } catch (error) {
-    ctx.log(`herdr could not open a waiting workspace for ${taskKey(slug, taskId)}: ${error.message}`);
+    ctx.log(`herdr could not open a waiting workspace for ${taskKey(ref)}: ${error.message}`);
     return null;
   }
 }
@@ -98,7 +99,7 @@ function closeWaitingWorkspace(ctx, task) {
   try {
     closeWorkspace(ctx, task);
   } catch (error) {
-    ctx.log(`herdr could not close the waiting workspace of ${taskKey(task.slug, task.taskId)}: ${error.message}`);
+    ctx.log(`herdr could not close the waiting workspace of ${taskKey(task)}: ${error.message}`);
   }
 }
 
@@ -110,16 +111,16 @@ function closeWaitingWorkspace(ctx, task) {
  * @returns {{ target: string } | { conflict: { branches: string[], files: string[] } }}
  */
 function combineReviewedHeads(ctx, dependencies) {
-  const contains = (ancestor, descendant) => ctx.g.try('merge-base', '--is-ancestor', ancestor, descendant) !== null;
+  const contains = (ancestor, descendant) => ctx.git.isAncestor(ancestor, descendant);
   let target = dependencies[0].head;
   const included = [dependencies[0].branch];
   for (const dependency of dependencies.slice(1)) {
     if (!contains(dependency.head, target)) {
       if (contains(target, dependency.head)) target = dependency.head;
       else {
-        const merged = ctx.g.mergeTree(target, dependency.head);
+        const merged = ctx.git.mergeTree(target, dependency.head);
         if (merged.conflicts) return { conflict: { branches: [...included, dependency.branch], files: merged.conflicts } };
-        target = ctx.g.commitTree(merged.tree, [target, dependency.head], `Merge ${dependency.branch}`);
+        target = ctx.git.commitTree(merged.tree, [target, dependency.head], `Merge ${dependency.branch}`);
       }
     }
     included.push(dependency.branch);
@@ -134,28 +135,28 @@ function combineReviewedHeads(ctx, dependencies) {
  * @returns {{ base: string } | { conflict: { branches: string[], files: string[] } }} the base, or the conflict (the worktree is left clean)
  */
 function takeReviewedHeads(ctx, { path, branch, dependencies }) {
-  const git = (...args) => ctx.g.git('-C', path, ...args);
-  const has = (ancestor, rev) => ctx.g.try('-C', path, 'merge-base', '--is-ancestor', ancestor, rev) !== null;
-  if (ctx.g.try('-C', path, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD') !== null) git('merge', '--abort'); // left half done by a crash
+  const inWorktree = (...args) => ctx.git.run('-C', path, ...args);
+  const has = (ancestor, rev) => ctx.git.isAncestor(ancestor, rev, { cwd: path });
+  if (ctx.git.try('-C', path, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD') !== null) inWorktree('merge', '--abort'); // left half done by a crash
   const combined = combineReviewedHeads(ctx, dependencies);
   if (combined.conflict) {
     const hasAll = (rev) => dependencies.every((d) => has(d.head, rev));
-    const own = hasAll('HEAD') ? (ctx.g.try('-C', path, 'rev-list', '--first-parent', '--reverse', `${dependencies[0].head}..HEAD`) ?? '').split('\n').filter(Boolean) : [];
+    const own = hasAll('HEAD') ? (ctx.git.try('-C', path, 'rev-list', '--first-parent', '--reverse', `${dependencies[0].head}..HEAD`) ?? '').split('\n').filter(Boolean) : [];
     const base = own.find(hasAll);
     return base ? { base } : combined;
   }
   const { target } = combined;
   if (has(target, 'HEAD')) return { base: target };
   if (has('HEAD', target)) {
-    git('merge', '--ff-only', target);
+    inWorktree('merge', '--ff-only', target);
     return { base: target };
   }
   try {
-    git('merge', '--no-ff', '-m', `Merge ${dependencies.map((d) => d.branch).join(', ')} into ${branch}`, target);
+    inWorktree('merge', '--no-ff', '-m', `Merge ${dependencies.map((d) => d.branch).join(', ')} into ${branch}`, target);
   } catch (error) {
-    const files = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
+    const files = inWorktree('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
     if (files.length === 0) throw error;
-    git('merge', '--abort');
+    inWorktree('merge', '--abort');
     return { conflict: { branches: [branch, ...dependencies.map((d) => d.branch)], files } };
   }
   return { base: target };
@@ -170,19 +171,20 @@ export function startTasks(ctx) {
   for (const handoff of Object.values(ctx.state.handoffs)) {
     if (handoff.rejected) continue;
     for (const def of ctx.specs.shaped(handoff).tasks) {
-      const key = taskKey(handoff.slug, def.id);
+      const ref = taskRef(handoff, def);
+      const key = taskKey(ref);
       const existing = ctx.state.tasks[key];
       if (existing && existing.phase !== 'waiting') continue;
       const dependencies = dependencyRecords(ctx, handoff.slug, def);
       const pending = dependencyIds(ctx, handoff.slug, def).filter((id, i) => !hasPassedReview(dependencies[i]));
       if (pending.length > 0) {
-        if (!existing) addWaiting(ctx, { handoff, def, workspaceId: openWaitingWorkspace(ctx, { slug: handoff.slug, taskId: def.id }) }, pending);
+        if (!existing) addWaiting(ctx, { handoff, def, workspaceId: openWaitingWorkspace(ctx, ref) }, pending);
         continue;
       }
       const start = dependencies.length === 0 ? handoff.commit : dependencies[0].reviewedCommit;
       try {
         if (existing) closeWaitingWorkspace(ctx, existing);
-        const { workspaceId, path, branch } = ensureTaskWorktree(ctx, { slug: handoff.slug, taskId: def.id, base: start });
+        const { workspaceId, path, branch } = ensureTaskWorktree(ctx, ref, start);
         const taken = dependencies.length > 1 ? takeReviewedHeads(ctx, { path, branch, dependencies: headsOf(dependencies) }) : { base: start };
         begin(ctx, { handoff, def }, { base: taken.base, branch, path, workspaceId, depHeads: reviewedHeads(dependencies), conflict: taken.conflict, commit: start });
       } catch (error) {
@@ -193,7 +195,7 @@ export function startTasks(ctx) {
 }
 
 /** The ids of the Task's dependencies (dropped ones excluded) that are abandoned. */
-export const abandonedDependencies = (ctx, task) => dependencyIds(ctx, task.slug, defOf(ctx, task)).filter((id) => ctx.state.tasks[taskKey(task.slug, id)]?.phase === 'abandoned');
+export const abandonedDependencies = (ctx, task) => dependencyIds(ctx, task.slug, defOf(ctx, task)).filter((id) => ctx.state.tasks[taskKey({ slug: task.slug, taskId: id })]?.phase === 'abandoned');
 
 /**
  * Every Task directly stacked on an abandoned Task (waiting, or started and following its dependencies) becomes a Blocked Run
@@ -207,7 +209,7 @@ export function blockDependents(ctx) {
       const abandonedIds = abandonedDependencies(ctx, task);
       if (abandonedIds.length > 0) blockOnAbandoned(ctx, task, abandonedIds);
     } catch (error) {
-      ctx.log(`could not block ${taskKey(task.slug, task.taskId)} on its abandoned dependency: ${error.message}; will retry on the next poll`);
+      ctx.log(`could not block ${taskKey(task)} on its abandoned dependency: ${error.message}; will retry on the next poll`);
     }
   }
 }
@@ -219,7 +221,7 @@ export function blockDependents(ctx) {
 export function openFollowUpWorktree(ctx, task) {
   const handoff = ctx.state.handoffs[task.handoffKey];
   closeWaitingWorkspace(ctx, task);
-  return ensureTaskWorktree(ctx, { slug: task.slug, taskId: task.taskId, base: handoff.commit });
+  return ensureTaskWorktree(ctx, task, handoff.commit);
 }
 
 /**
@@ -238,7 +240,7 @@ export function followDependencies(ctx, task) {
   else if (task.held || Object.entries(heads).some(([id, head]) => task.depHeads[id] !== head)) startRefresh(ctx, task);
   if (task.phase !== 'refresh') return false;
   const taken = takeReviewedHeads(ctx, { path: task.path, branch: task.branch, dependencies: headsOf(dependencies) });
-  if (taken.conflict) blockOnConflict(ctx, task, taken.conflict, ctx.g.revParse(task.branch));
+  if (taken.conflict) blockOnConflict(ctx, task, taken.conflict, ctx.git.revParse(task.branch));
   else refreshed(ctx, task, { base: taken.base, depHeads: heads });
   return false;
 }
@@ -251,19 +253,18 @@ export function followDependencies(ctx, task) {
 export function takePublishedBranch(ctx, task) {
   if (!task.prUrl) return null;
   const remote = `refs/remotes/origin/${task.branch}`;
-  ctx.g.fetch(`+refs/heads/${task.branch}:${remote}`);
-  const has = (ancestor, rev) => ctx.g.try('-C', task.path, 'merge-base', '--is-ancestor', ancestor, rev) !== null;
-  if (has(remote, 'HEAD')) return null;
-  const git = (...args) => ctx.g.git('-C', task.path, ...args);
+  ctx.git.fetch(`+refs/heads/${task.branch}:${remote}`);
+  if (ctx.git.isAncestor(remote, 'HEAD', { cwd: task.path })) return null;
+  const inWorktree = (...args) => ctx.git.run('-C', task.path, ...args);
   try {
-    git('merge', '--no-ff', '-m', `Merge origin/${task.branch} into ${task.branch}`, remote);
+    inWorktree('merge', '--no-ff', '-m', `Merge origin/${task.branch} into ${task.branch}`, remote);
   } catch (error) {
-    const files = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
+    const files = inWorktree('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
     if (files.length === 0) throw error;
-    git('merge', '--abort');
+    inWorktree('merge', '--abort');
     return { conflict: { branches: [task.branch, `origin/${task.branch}`], files } };
   }
-  ctx.log(`${taskKey(task.slug, task.taskId)}: merged origin/${task.branch} before review`);
+  ctx.log(`${taskKey(task)}: merged origin/${task.branch} before review`);
   return null;
 }
 
