@@ -184,9 +184,25 @@ export async function createWorld() {
     inboxMessages: () => readFake('inbox.json', { messages: [] }).messages,
     ghCalls: () => world.calls('gh').map((c) => c.argv),
     /** Terminals (Herdr tabs) opened in a worktree: `{ workspace_id, cwd, label }`. */
-    tabs: () => (readFake('herdr.json', { tabs: [] }).tabs ?? []).filter((t) => t.cwd),
+    tabs: () => (readFake('herdr.json', { tabs: [] }).tabs ?? []).filter((t) => t.cwd && !t.root),
     /** Agent tabs CAO opened for steps: `{ tab_id, workspace_id, label }`. */
     stepTabs: () => (readFake('herdr.json', { tabs: [] }).tabs ?? []).filter((t) => !t.cwd),
+    /** Tabs of the workspace labelled `label`, in order. */
+    tabsOf(label) {
+      const herdr = readFake('herdr.json', { tabs: [], workspaces: {} });
+      const [id] = Object.entries(herdr.workspaces).find(([, ws]) => ws.label === label) ?? [];
+      return (herdr.tabs ?? []).filter((t) => t.workspace_id === id);
+    },
+    /** The plugin's state file, as parsed. */
+    stateFile: () => JSON.parse(readFileSync(join(dirs.state, 'ginflow-state.json'), 'utf8')),
+    /** A Task Workspace's first tab, the status pane: `{ label, text }`. `text` is what its command shows now (run once, without the watch loop). */
+    statusPane(workspaceLabel) {
+      const herdr = readFake('herdr.json', { tabs: [], workspaces: {} });
+      const [id] = Object.entries(herdr.workspaces).find(([, ws]) => ws.label === workspaceLabel) ?? [];
+      const tab = (herdr.tabs ?? []).find((t) => t.workspace_id === id && t.root);
+      if (!tab?.command) return undefined;
+      return { label: tab.label, text: execFileSync('sh', ['-c', tab.command.replace(/ --watch$/, '')], { encoding: 'utf8', env: { ...process.env, ...gitEnv } }) };
+    },
     /** Threads the plugin resolved in the Inbox. */
     resolvedThreads: () => readFake('inbox.json', { resolved: [] }).resolved ?? [],
     /**
