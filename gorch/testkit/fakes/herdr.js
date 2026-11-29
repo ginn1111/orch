@@ -27,6 +27,7 @@ function workspaceFor(path, label) {
   if (!found) {
     const id = `w${state.next++}`;
     state.workspaces[id] = { path, label, tokens: {} };
+    state.tabs = [...(state.tabs ?? []), { tab_id: `${id}:t${state.nextTab++}`, workspace_id: id, label: '1', cwd: path, root: true }]; // a worktree workspace opens with its first tab
     found = [id, state.workspaces[id]];
   }
   writeJson('herdr.json', state);
@@ -93,7 +94,17 @@ if (area === 'worktree' && action === 'create') {
   reply('tab_info', { tab: { tab_id: tab.tab_id, label: tab.label } });
 } else if (area === 'tab' && action === 'list') {
   const tabs = (state.tabs ?? []).filter((t) => !flags.workspace || t.workspace_id === flags.workspace[0]);
-  reply('tab_list', { tabs: tabs.map(({ tab_id, workspace_id, label }) => ({ tab_id, workspace_id, label })) });
+  reply('tab_list', { tabs: tabs.map(({ tab_id, workspace_id, label }) => ({ tab_id, workspace_id, label, number: tabs.filter((t) => t.workspace_id === workspace_id).findIndex((t) => t.tab_id === tab_id) + 1 })) });
+} else if (area === 'pane' && action === 'list') {
+  const tabs = (state.tabs ?? []).filter((t) => !flags.workspace || t.workspace_id === flags.workspace[0]);
+  reply('pane_list', { panes: tabs.map((t) => ({ pane_id: `${t.tab_id}:p1`, tab_id: t.tab_id, workspace_id: t.workspace_id })) });
+} else if (area === 'pane' && action === 'run') {
+  // A pane runs a command like a terminal: the tab records it, and `world.statusPane()` runs it to see what the pane shows.
+  const tab = (state.tabs ?? []).find((t) => `${t.tab_id}:p1` === positional[0]);
+  if (!tab) fail('pane_not_found', positional[0]);
+  tab.command = positional.slice(1).join(' ');
+  writeJson('herdr.json', state);
+  reply('ok', {});
 } else if (area === 'tab' && action === 'rename') {
   const tab = (state.tabs ?? []).find((t) => t.tab_id === positional[0]);
   if (!tab) fail('tab_not_found', positional[0]);
