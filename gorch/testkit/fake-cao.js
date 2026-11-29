@@ -1,8 +1,10 @@
-// Fake CAO HTTP server: POST /terminals/run-step and GET /handoff-results/{job_id}.
+// Fake CAO HTTP server (requests are recorded with `fullPrompt`, the content of prompt.md in the step directory): POST /terminals/run-step and GET /handoff-results/{job_id}.
 // Outcomes are queued per POST: { state: 'completed', last_message } | { state: 'error', error_message } | { state: 'running' },
 // or a function (request body) => outcome, so a test can play the agent (commit in the worktree, echo the commit in a verdict).
 // A `running` step keeps its POST open like a real long step; `finish()` settles it.
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { join } from 'node:path';
 
 export async function startFakeCao() {
   const requests = []; // run-step bodies, in order
@@ -29,6 +31,10 @@ export async function startFakeCao() {
         if (typeof body[field] !== 'string') return send(res, 422, { detail: `${field} is required` });
       }
       if (!/^[0-9a-f]{32}$/.test(body.job_id ?? '')) return send(res, 422, { detail: 'job_id must be 32 lowercase hex' });
+      // The prompt is a short instruction pointing at the step directory; `fullPrompt` is what the agent reads from prompt.md there.
+      const dir = body.prompt.split('\n', 1)[0].match(/^GINFLOW_STEP_DIR: (\/.+)$/)?.[1];
+      if (!dir) return send(res, 422, { detail: 'the prompt must start with GINFLOW_STEP_DIR: <absolute path>' });
+      body.fullPrompt = readFileSync(join(dir, 'prompt.md'), 'utf8');
       requests.push(body);
       const next = queue.shift() ?? defaultOutcome;
       const outcome = typeof next === 'function' ? await next(body) : next;

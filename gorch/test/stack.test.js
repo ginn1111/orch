@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
+import { createWorld, implementer, reportResult, reviewer, specText } from '../testkit/world.js';
 
 let w;
 beforeEach(async () => {
@@ -30,7 +30,7 @@ const scribe = (request) => {
   writeFileSync(`${dir}/docs/shaped/auth-refresh.md`, `${readFileSync(`${dir}/docs/shaped/auth-refresh.md`, 'utf8')}\n## Decisions\n\n- Narrowed.\n`);
   execFileSync('git', ['-C', dir, 'add', '-A']);
   execFileSync('git', ['-C', dir, '-c', 'user.name=S', '-c', 'user.email=s@example.com', 'commit', '-q', '-m', 'Record decision']);
-  return { state: 'completed', last_message: 'Recorded.' };
+  return reportResult(request);
 };
 
 describe('a Task with one dependency waits', () => {
@@ -86,11 +86,11 @@ describe('a Task with one dependency, once the dependency passes review', () => 
     await w.poll();
     const apiHead = w.git('rev-parse', API);
     const review = w.cao.requests.filter((r) => r.agent === 'ginflow-reviewer' && r.working_directory.endsWith('/client'))[0];
-    assert.ok(review.prompt.includes(`# Diff ${apiHead}...HEAD`));
-    assert.match(review.prompt, /export const refresh = \(\) => \{\};[\s\S]*src\/client\.js|src\/client\.js/);
-    assert.doesNotMatch(review.prompt, /diff --git a\/src\/refresh\.js/); // the dependency's own changes are not in the Task's review
-    assert.match(review.prompt, /AC-3\*\*/);
-    assert.doesNotMatch(review.prompt, /AC-1\*\*/);
+    assert.ok(review.fullPrompt.includes(`# Diff ${apiHead}...HEAD`));
+    assert.match(review.fullPrompt, /export const refresh = \(\) => \{\};[\s\S]*src\/client\.js|src\/client\.js/);
+    assert.doesNotMatch(review.fullPrompt, /diff --git a\/src\/refresh\.js/); // the dependency's own changes are not in the Task's review
+    assert.match(review.fullPrompt, /AC-3\*\*/);
+    assert.doesNotMatch(review.fullPrompt, /AC-1\*\*/);
   });
 
   it('opens its task PR against the dependency branch, and the dependency PR against the Parent Branch', async () => {
@@ -104,7 +104,7 @@ describe('a Task with one dependency, once the dependency passes review', () => 
 
   it('gives the dependent Implementer only its own criteria', async () => {
     await w.poll();
-    const { prompt } = w.cao.requests.find((r) => r.agent === 'ginflow-implementer' && r.working_directory.endsWith('/client'));
+    const { fullPrompt: prompt } = w.cao.requests.find((r) => r.agent === 'ginflow-implementer' && r.working_directory.endsWith('/client'));
     assert.match(prompt, /ID: client/);
     assert.match(prompt, /AC-3\*\*: The client refreshes silently/);
     assert.doesNotMatch(prompt, /Acceptance criteria:[\s\S]*AC-1[\s\S]*# Shaped Spec/);
@@ -127,7 +127,7 @@ describe('a Task that starts only on a later poll', () => {
     assert.equal(workspaceOf('client').tokens.state, 'WAITING');
     const reviewJob = w.cao.requests[1].job_id;
 
-    w.cao.finish(reviewJob, reviewer('pass')({ working_directory: `${w.dirs.repo}/.worktrees/auth-refresh/api`, prompt: w.cao.requests[1].prompt }));
+    w.cao.finish(reviewJob, reviewer('pass')({ ...w.cao.requests[1], working_directory: `${w.dirs.repo}/.worktrees/auth-refresh/api` }));
     w.cao.queue(implementer('src/client.js'), reviewer('pass'));
     await w.poll();
 
@@ -240,7 +240,7 @@ describe('when a human merges a task PR', () => {
     await w.poll();
     w.mergePr(prFor(API).number);
     const jobId = w.cao.requests.at(-1).job_id;
-    w.cao.finish(jobId, reviewer('pass')({ working_directory: `${w.dirs.repo}/.worktrees/auth-refresh/client`, prompt: w.cao.requests.at(-1).prompt }));
+    w.cao.finish(jobId, reviewer('pass')({ ...w.cao.requests.at(-1), working_directory: `${w.dirs.repo}/.worktrees/auth-refresh/client` }));
 
     await w.poll();
 

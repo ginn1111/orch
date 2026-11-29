@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CHOICES } from '../src/inbox.js';
-import { createWorld, implementer, reviewer, specText, TOKEN } from '../testkit/world.js';
+import { createWorld, implementer, reportResult, reviewer, specText, TOKEN } from '../testkit/world.js';
 
 let w;
 beforeEach(async () => {
@@ -32,7 +32,7 @@ const commitIn = (dir, file, content, message = 'work') => {
 };
 const writer = (file, content) => (request) => {
   commitIn(request.working_directory, file, content, 'Implement task');
-  return { state: 'completed', last_message: 'Implemented.' };
+  return reportResult(request);
 };
 
 /** A `git` first on PATH that logs `$GH_TOKEN|args` to $FAKE_DIR/git.log, fails `push` while $FAKE_DIR/git-fail exists, then runs the real git. */
@@ -143,7 +143,7 @@ describe('re-running a Task', () => {
     const refused = await w.action('rerun', { HERDR_WORKSPACE_ID: id });
     assert.notEqual(refused.code, 0);
 
-    w.cao.finish(w.cao.requests.at(-1).job_id, reviewer('pass')({ working_directory: `${w.dirs.repo}/.worktrees/auth-refresh/api`, prompt: w.cao.requests.at(-1).prompt }));
+    w.cao.finish(w.cao.requests.at(-1).job_id, reviewer('pass')({ ...w.cao.requests.at(-1), working_directory: `${w.dirs.repo}/.worktrees/auth-refresh/api` }));
     await w.poll();
     assert.equal(w.prs().length, 1);
     assert.deepEqual(agents(), ['implementer', 'reviewer']);
@@ -161,7 +161,7 @@ async function blockedAndAnswered(choice) {
 describe('a Scribe that cannot record the decision', () => {
   it('is tried a bounded number of times, then the Task is a Blocked Run again', async () => {
     await blockedAndAnswered(CHOICES.narrow);
-    w.cao.queue({ state: 'completed', last_message: 'no commit' }, { state: 'completed', last_message: 'no commit' }, { state: 'completed', last_message: 'no commit' });
+    w.cao.queue((request) => reportResult(request), (request) => reportResult(request), (request) => reportResult(request));
     for (let i = 0; i < 5; i++) await w.poll();
 
     assert.equal(agents().filter((a) => a === 'scribe').length, 3);
@@ -186,7 +186,7 @@ describe('a conflict between the dependencies, once decided', () => {
     w.answer('msg_1', [CHOICES.narrow]);
     const scribe = (request) => {
       commitIn(request.working_directory, SPEC, `${readFileSync(join(request.working_directory, SPEC), 'utf8')}\n## Decisions\n\n- Narrowed.\n`, 'Record decision');
-      return { state: 'completed', last_message: 'Recorded.' };
+      return reportResult(request);
     };
     w.cao.queue(scribe, writer('src/c.js', 'c\n'), reviewer('pass'));
     await w.poll();

@@ -1,5 +1,8 @@
 // The pure parts of the integration check (`bin/integration-check.js`). The script itself runs by hand against real tools and is never run here.
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -110,7 +113,9 @@ describe('real responses against the mocks', () => {
     try {
       w.cao.queue({ state: 'completed', last_message: 'done' });
       const jobId = 'a'.repeat(32);
-      const post = await (await fetch(`${w.cao.url}/terminals/run-step`, { method: 'POST', body: JSON.stringify({ job_id: jobId, agent: 'a', provider: 'p', prompt: 'x', working_directory: '/tmp' }) })).json();
+      const dir = mkdtempSync(join(tmpdir(), 'step-'));
+      writeFileSync(join(dir, 'prompt.md'), 'x');
+      const post = await (await fetch(`${w.cao.url}/terminals/run-step`, { method: 'POST', body: JSON.stringify({ job_id: jobId, agent: 'a', provider: 'p', prompt: `GINFLOW_STEP_DIR: ${dir}\n`, working_directory: '/tmp' }) })).json();
       const result = await (await fetch(`${w.cao.url}/handoff-results/${jobId}`)).json();
       assert.deepEqual(diffShapes(MOCK_SAMPLES['CAO run-step'], post), []);
       assert.deepEqual(diffShapes(MOCK_SAMPLES['CAO handoff-results'], result), []);
