@@ -25,7 +25,7 @@ export const taskRef = (handoff, def) => ({ slug: handoff.slug, taskId: def.id }
 export const taskKey = ({ slug, taskId }) => `${slug}/${taskId}`;
 export const taskBranch = ({ slug, taskId }) => `feat/${slug}/${taskId}`;
 export const taskWorktree = (config, { slug, taskId }) => join(config.repo, '.worktrees', slug, taskId);
-const handoffKeyOf = (handoff) => `${handoff.commit}:${handoff.path}`;
+export const handoffKeyOf = (handoff) => `${handoff.commit}:${handoff.path}`;
 
 // ---- phases --------------------------------------------------------------------------------------------------------------------------------
 

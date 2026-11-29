@@ -11,8 +11,8 @@ import { parentBranchDrift, renderDrift } from './drift.js';
 import { applyRequests } from './change.js';
 import { advanceDecision } from './decisions.js';
 import { createGit } from './git.js';
-import { detectHandoffs } from './handoff.js';
-import { createHerdr } from './herdr.js';
+import { detectHandoffs, REJECTION_REMEDY } from './handoff.js';
+import { createHerdr, statusCommand } from './herdr.js';
 import { createInbox } from './inbox.js';
 import { cleanUpMerged, watchMerge } from './merge.js';
 import { reportParentPrState, syncParentPr } from './parent-pr.js';
@@ -71,18 +71,15 @@ function handOff(ctx) {
   }
 }
 
-/** What a rejected spec's author does: a shaped commit hands off once, so the fix is a new shaping, `draft` then `shaped` again. */
-const REJECTION_REMEDY = 'Fix the spec, commit it with `status: draft`, then commit `status: shaped` again to hand it off anew.';
-
-/** Show each rejection in Herdr until it has been shown: a notification, and a workspace whose status label carries the reason. */
+/** Show each rejection in Herdr until it has been shown: a notification, and a workspace with a fixed label whose status pane carries the reason and remedy. */
 function reportRejections(ctx) {
-  for (const handoff of Object.values(ctx.state.handoffs)) {
+  for (const [key, handoff] of Object.entries(ctx.state.handoffs)) {
     if (!handoff.rejected || handoff.reported) continue;
     const name = handoff.path.replace(/^.*\//, '').replace(/\.md$/, '');
     try {
-      handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} [REJECTED]` });
+      handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} · rejected` });
       ctx.herdr.reportTokens(handoff.workspaceId, { state: 'REJECTED' });
-      ctx.herdr.renameWorkspace(handoff.workspaceId, `${name} [REJECTED: ${handoff.rejected}]`);
+      ctx.herdr.openStatusPane(handoff.workspaceId, statusCommand(ctx.config, '--rejected', key));
       ctx.herdr.notify(`Spec ${name} rejected`, `${handoff.rejected}. ${REJECTION_REMEDY}`);
       handoff.reported = true;
     } catch (error) {

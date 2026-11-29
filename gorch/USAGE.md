@@ -134,10 +134,10 @@ flowchart LR
    | `NEED_DECISION` | a Blocked Run waits in the Inbox |
    | `RECONCILING` | a Human Decision is being applied |
 
-   The workspaces of merged and abandoned Tasks close. The Parent PR shows in a workspace of its own, `{slug} [PARENT_PR_DRAFT]`, then `[PARENT_PR_READY]`.
+   The workspaces of merged and abandoned Tasks close. The Parent PR shows in a workspace of its own, labelled `{slug} · Parent PR`: its state (`PARENT_PR_DRAFT`, then `PARENT_PR_READY`) is a token, and its status pane shows the PR link and every Task.
 
 5. Merge the task PRs on GitHub yourself. A PR with several dependencies lists `Merge after:` URLs: merge those first. Then merge the Parent PR into `main`.
-6. A rejected spec shows a `{spec} [REJECTED]` workspace and a notification with the reason. Keeping `status: shaped` and fixing the file does not hand it off again: fix it, commit `status: draft`, then commit `status: shaped` again.
+6. A rejected spec shows a `{spec} · rejected` workspace, whose status pane has the reason and the remedy, and a notification with the reason. Keeping `status: shaped` and fixing the file does not hand it off again: fix it, commit `status: draft`, then commit `status: shaped` again.
 
 ## Answering a Blocked Run
 

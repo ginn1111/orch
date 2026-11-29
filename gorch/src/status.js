@@ -5,7 +5,8 @@ import { envWithoutToken } from './config.js';
 import { createGit } from './git.js';
 import { createSpecs } from './spec.js';
 import { loadState } from './state.js';
-import { stateOf, taskKey } from './task-lifecycle.js';
+import { REJECTION_REMEDY } from './handoff.js';
+import { stateOf } from './task-lifecycle.js';
 
 export const REFRESH_SECONDS = 5;
 
@@ -61,4 +62,29 @@ export function renderTask(config, key, now = Date.now(), env = process.env) {
     for (const f of blocked.findings ?? []) lines.push(`  - ${f}`);
   }
   return `${lines.join('\n')}\n`;
+}
+
+/** The Parent PR pane for the handoff `key`: its state and link, then the checklist of the spec's Tasks (a merged Task is checked). */
+export function renderParentPr(config, key) {
+  const state = loadState(config.stateDir);
+  const handoff = state.handoffs[key];
+  if (!handoff) return `Handoff ${key} is not in the state file.\n`;
+  const pr = handoff.parentPr;
+  const lines = [`Parent PR ${handoff.slug}`, ''];
+  lines.push(`State    ${!pr ? 'not opened yet' : pr.closed ? 'closed' : pr.ready ? 'PARENT_PR_READY' : 'PARENT_PR_DRAFT'}`);
+  lines.push(`PR       ${pr?.url ?? '-'}`, `Branch   ${handoff.parentBranch}`, '', 'Tasks');
+  const tasks = Object.entries(state.tasks).filter(([, task]) => task.handoffKey === key);
+  for (const [taskKey, task] of tasks) {
+    const status = task.phase === 'merged' ? 'MERGED' : task.phase === 'abandoned' ? 'ABANDONED' : (stateOf(task) ?? task.phase);
+    lines.push(`  [${task.phase === 'merged' ? 'x' : ' '}] ${taskKey}  ${status}  ${task.prUrl ?? '-'}`);
+  }
+  if (tasks.length === 0) lines.push('  none started');
+  return `${lines.join('\n')}\n`;
+}
+
+/** The pane of a rejected spec (handoff `key`): why it was rejected and what its author does. */
+export function renderRejected(config, key) {
+  const handoff = loadState(config.stateDir).handoffs[key];
+  if (!handoff?.rejected) return `Handoff ${key} is not a rejected spec in the state file.\n`;
+  return `Spec ${handoff.path} rejected\n\nReason   ${handoff.rejected}\n\n${REJECTION_REMEDY}\n`;
 }
