@@ -1,7 +1,9 @@
 // One poll of the watcher: shaped commits -> Tasks -> CAO steps -> verdicts -> PRs. State is derived from Git, CAO and GitHub each time;
 // the state file only holds what cannot be derived. Each Task is isolated: one failure never stops the others.
 // This module only sequences a poll: a Task's phases are `task-lifecycle.js`, its place on its dependencies `stacker.js`.
-import { advanceStep, createCao, describeStep } from './cao.js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { advanceStep, createCao, describeStep, STEP_FILES } from './cao.js';
 import { envWithToken, envWithoutToken } from './config.js';
 import { withInstallationToken } from './github-app.js';
 import { dependencyConflictBlock } from './blocked-run.js';
@@ -121,11 +123,11 @@ async function review(ctx, task) {
     if (taken) return void block(ctx, task, dependencyConflictBlock(taken.conflict), ctx.git.revParse(task.branch));
   }
   const commit = ctx.git.revParse(task.branch);
-  const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit));
+  const r = await advanceStep(ctx, task, 'reviewer', () => reviewerRequest(ctx, task, commit), { requires: [STEP_FILES.verdict] });
   if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('reviewer', r)}`);
   await ctx.refreshToken(); // the Reviewer may have run for a long time; publishing pushes next
   const { specRevision, protocol } = ctx.specs.ofTask(task);
-  const verdict = parseVerdict(r.lastMessage);
+  const verdict = parseVerdict(readFileSync(join(r.dir, STEP_FILES.verdict), 'utf8'));
   const maxLoops = protocol.workflow.max_review_loops;
   const decision = decide(verdict, { commit, specRevision, loop: task.loop, maxLoops });
   if (decision.action === 'publish') publishReviewed(ctx, task, commit, verdict);

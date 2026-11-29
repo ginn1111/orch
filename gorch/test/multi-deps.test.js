@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
+import { createWorld, implementer, reportResult, reviewer, specText } from '../testkit/world.js';
 
 let w;
 beforeEach(async () => {
@@ -41,9 +41,9 @@ const writer = (file, content) => (request) => {
   writeFileSync(join(dir, file), content);
   execFileSync('git', ['-C', dir, 'add', '-A']);
   execFileSync('git', ['-C', dir, '-c', 'user.name=Impl', '-c', 'user.email=i@example.com', 'commit', '-q', '-m', 'Implement task']);
-  return { state: 'completed', last_message: 'Implemented.' };
+  return reportResult(request);
 };
-const reviewerStep = (id) => (request) => reviewer('pass')({ working_directory: `${w.dirs.repo}/.worktrees/auth-refresh/${id}`, prompt: request.prompt });
+const reviewerStep = (id) => (request) => reviewer('pass')({ ...request, working_directory: `${w.dirs.repo}/.worktrees/auth-refresh/${id}` });
 
 describe('a Task with several dependencies, once all have passed review', () => {
   beforeEach(() => {
@@ -70,9 +70,9 @@ describe('a Task with several dependencies, once all have passed review', () => 
     await w.poll();
     const merge = w.git('rev-parse', `${C}~1`);
     const review = requestsFor('c').find((r) => r.agent === 'ginflow-reviewer');
-    assert.ok(review.prompt.includes(`# Diff ${merge}...HEAD`));
-    assert.match(review.prompt, /diff --git a\/src\/c\.js/);
-    assert.doesNotMatch(review.prompt, /diff --git a\/src\/(a|b)\.js/);
+    assert.ok(review.fullPrompt.includes(`# Diff ${merge}...HEAD`));
+    assert.match(review.fullPrompt, /diff --git a\/src\/c\.js/);
+    assert.doesNotMatch(review.fullPrompt, /diff --git a\/src\/(a|b)\.js/);
   });
 
   it('opens its PR against the Parent Branch with Merge after: and the dependency PR URLs in the body', async () => {

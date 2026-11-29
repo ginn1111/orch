@@ -2,7 +2,7 @@
 // asserting only what is visible from outside.
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createWorld, implementer, reviewer, specText, TOKEN } from '../testkit/world.js';
+import { createWorld, implementer, reportResult, reviewer, specText, TOKEN } from '../testkit/world.js';
 
 let w;
 beforeEach(async () => {
@@ -94,7 +94,7 @@ describe('CAO steps', () => {
   it('gives the Implementer the spec plus the Task ID, title and acceptance criteria', async () => {
     shapedAndPassing();
     await w.poll();
-    const { prompt } = w.cao.requests[0];
+    const { fullPrompt: prompt } = w.cao.requests[0];
     assert.match(prompt, /Build only the acceptance criteria/); // implement prompt
     assert.match(prompt, /ID: api/);
     assert.match(prompt, /Title: Token refresh endpoint/);
@@ -107,7 +107,7 @@ describe('CAO steps', () => {
   it('gives the Reviewer {base}...HEAD, the criteria and the review prompt', async () => {
     const shaped = shapedAndPassing();
     await w.poll();
-    const { prompt } = w.cao.requests[1];
+    const { fullPrompt: prompt } = w.cao.requests[1];
     assert.match(prompt, /You are a fresh Reviewer/);
     assert.ok(prompt.includes(`# Diff ${shaped}...HEAD`));
     assert.match(prompt, /export const refresh/); // the diff itself
@@ -127,7 +127,7 @@ describe('CAO steps', () => {
     const jobId = w.cao.requests[0].job_id;
     assert.deepEqual(w.cao.gets, [jobId, jobId]);
 
-    w.cao.finish(jobId, { state: 'completed', last_message: 'Implemented.' });
+    w.cao.finish(jobId, reportResult(w.cao.requests[0]));
     w.cao.queue(reviewer('pass'));
     await w.poll();
     assert.equal(w.cao.requests.length, 2);
@@ -193,7 +193,7 @@ describe('publishing', () => {
 
   it('does not publish a reply with no parseable verdict', async () => {
     w.shape();
-    w.cao.queue(implementer(), { state: 'completed', last_message: 'LGTM, ship it!' });
+    w.cao.queue(implementer(), (request) => reportResult(request)); // a verdict only in the reply, none in the verdict file
     await w.poll();
     assert.deepEqual(w.prs(), []);
     assert.equal(w.originRefs()['feat/auth-refresh/api'], undefined);

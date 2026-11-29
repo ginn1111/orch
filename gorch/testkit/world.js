@@ -211,20 +211,33 @@ export async function createWorld() {
   return world;
 }
 
-/** An agent run that behaves like an Implementer: commits a file in the Task's worktree, then replies. */
-export const implementer = (file = 'src/refresh.js') => (request) => {
+/** What every player replies: CAO 2.5.5 cannot read omp 19.2's replies, and gorch must never depend on `last_message`. */
+export const NO_RESPONSE = { state: 'completed', last_message: '[NO RESPONSE: the agent produced no readable reply]' };
+
+/** The step directory a prompt names on its first line (`GINFLOW_STEP_DIR: <abs path>`), as a real agent reads it. */
+export const stepDirOf = (request) => request.prompt.split('\n', 1)[0].match(/^GINFLOW_STEP_DIR: (.+)$/)[1];
+
+/** Write the step's `result.json`, as every role does; `skipResult: true` plays a worker that forgets it. */
+export const reportResult = (request, { status = 'done', summary = 'Done.', skipResult = false } = {}) => {
+  if (!skipResult) writeFileSync(join(stepDirOf(request), 'result.json'), JSON.stringify({ status, summary }));
+  return NO_RESPONSE;
+};
+
+/** An agent run that behaves like an Implementer: commits a file in the Task's worktree, then writes result.json (the reply is useless). */
+export const implementer = (file = 'src/refresh.js', result = {}) => (request) => {
   const dir = request.working_directory;
   mkdirSync(join(dir, dirname(file)), { recursive: true });
   writeFileSync(join(dir, file), 'export const refresh = () => {};\n');
   execFileSync('git', ['-C', dir, 'add', '-A']);
   execFileSync('git', ['-C', dir, '-c', 'user.name=Impl', '-c', 'user.email=i@example.com', 'commit', '-q', '-m', 'Implement task']);
-  return { state: 'completed', last_message: 'Implemented.' };
+  return reportResult(request, result);
 };
 
-/** An agent run that behaves like a Reviewer: judges the worktree's HEAD and the spec revision it was given, and replies with a verdict block. */
-export const reviewer = (verdict = 'pass', overrides = {}) => (request) => {
+/** An agent run that behaves like a Reviewer: judges the worktree's HEAD and the spec revision in its prompt, writes the verdict and result.json. */
+export const reviewer = (verdict = 'pass', overrides = {}, result = {}) => (request) => {
   const commit = execFileSync('git', ['-C', request.working_directory, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  const specRevision = request.prompt.match(/"spec_revision": "([0-9a-f]+)"/)[1];
+  const specRevision = request.fullPrompt.match(/"spec_revision": "([0-9a-f]+)"/)[1];
   const block = { verdict, commit, spec_revision: specRevision, defects: [], decision_boundaries: [], ...overrides };
-  return { state: 'completed', last_message: `Looks fine.\n<<<GINFLOW_VERDICT\n${JSON.stringify(block)}\nGINFLOW_VERDICT>>>` };
+  writeFileSync(join(stepDirOf(request), 'verdict'), `Looks fine.\n<<<GINFLOW_VERDICT\n${JSON.stringify(block)}\nGINFLOW_VERDICT>>>`);
+  return reportResult(request, result);
 };

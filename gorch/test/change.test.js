@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CHOICES } from '../src/inbox.js';
-import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
+import { createWorld, implementer, reportResult, reviewer, specText } from '../testkit/world.js';
 
 let w;
 beforeEach(async () => {
@@ -37,7 +37,7 @@ const writer = (file, content) => (request) => {
   writeFileSync(join(dir, file), content);
   execFileSync('git', ['-C', dir, 'add', '-A']);
   execFileSync('git', ['-C', dir, '-c', 'user.name=Impl', '-c', 'user.email=i@example.com', 'commit', '-q', '-m', 'Implement task']);
-  return { state: 'completed', last_message: 'Implemented.' };
+  return reportResult(request);
 };
 /** A Scribe that records the decision in the spec on the Task branch. */
 const scribe = () => (request) => {
@@ -45,7 +45,7 @@ const scribe = () => (request) => {
   writeFileSync(join(dir, SPEC), `${readFileSync(join(dir, SPEC), 'utf8')}\n## Decisions\n\n- Refresh tokens do not rotate.\n`);
   execFileSync('git', ['-C', dir, 'add', '-A']);
   execFileSync('git', ['-C', dir, '-c', 'user.name=Scribe', '-c', 'user.email=s@example.com', 'commit', '-q', '-m', 'Record decision']);
-  return { state: 'completed', last_message: 'Recorded.' };
+  return reportResult(request);
 };
 
 /** `api` and `client` (stacked on it) both published; `files` are what their Implementers write. */
@@ -160,9 +160,9 @@ describe('the fix passes review and the PR is updated', () => {
     assert.equal(w.originRefs()[API], newApi);
     // The Reviewer judged the dependent against the new base: only its own changes.
     const review = requestsFor('client').filter((r) => r.agent === 'ginflow-reviewer').at(-1);
-    assert.ok(review.prompt.includes(`# Diff ${newApi}...HEAD`));
-    assert.match(review.prompt, /src\/client\.js/);
-    assert.doesNotMatch(review.prompt, /diff --git a\/src\/api\.js/);
+    assert.ok(review.fullPrompt.includes(`# Diff ${newApi}...HEAD`));
+    assert.match(review.fullPrompt, /src\/client\.js/);
+    assert.doesNotMatch(review.fullPrompt, /diff --git a\/src\/api\.js/);
     assert.equal(requestsFor('client').filter((r) => r.agent === 'ginflow-reviewer').length, 2);
     assert.equal(requestsFor('client').filter((r) => r.agent === 'ginflow-implementer').length, 1); // no new implementation
   });
@@ -187,7 +187,7 @@ describe('the fix passes review and the PR is updated', () => {
     const oldClient = w.git('rev-parse', CLIENT);
     assert.equal(w.git('rev-parse', CLIENT), oldClient);
 
-    w.cao.finish(w.cao.requests.at(-1).job_id, reviewer('pass')({ working_directory: `${w.dirs.repo}/.worktrees/auth-refresh/api`, prompt: w.cao.requests.at(-1).prompt }));
+    w.cao.finish(w.cao.requests.at(-1).job_id, reviewer('pass')({ ...w.cao.requests.at(-1), working_directory: `${w.dirs.repo}/.worktrees/auth-refresh/api` }));
     w.cao.queue(reviewer('pass'));
     await w.poll();
     await w.poll();
@@ -313,7 +313,7 @@ describe('re-running a Task from Herdr', () => {
     await w.poll();
     assert.notEqual((await rerun()).code, 0); // a worker is still running in the worktree
     const review = w.cao.requests.at(-1);
-    w.cao.finish(review.job_id, { state: 'completed', last_message: 'no verdict' });
+    w.cao.finish(review.job_id, reportResult(review));
     w.cao.queue(writer('src/api.js', 'v2\n'), reviewer('pass'));
     await w.poll();
     assert.equal(requestsFor('api').map((r) => r.agent.replace('ginflow-', '')).join(), 'implementer,reviewer,implementer,reviewer');

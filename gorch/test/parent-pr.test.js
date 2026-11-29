@@ -47,7 +47,7 @@ describe('opening the Parent PR', () => {
     assert.equal(w.parentWorkspace(), undefined);
 
     const job = w.cao.requests.at(-1);
-    w.cao.finish(job.job_id, reviewer('pass')({ working_directory: job.working_directory, prompt: job.prompt }));
+    w.cao.finish(job.job_id, reviewer('pass')(job));
     await w.poll();
 
     const [parent] = w.parentPrs();

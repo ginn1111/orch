@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CHOICES } from '../src/inbox.js';
-import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
+import { createWorld, implementer, reportResult, reviewer, specText } from '../testkit/world.js';
 
 let w;
 beforeEach(async () => {
@@ -34,7 +34,7 @@ const scribe = ({ edit = (text) => `${text}\n## Decisions\n\n- Refresh tokens do
   }
   execFileSync('git', ['-C', dir, 'add', '-A']);
   execFileSync('git', ['-C', dir, '-c', 'user.name=Scribe', '-c', 'user.email=s@example.com', 'commit', '-q', '-m', 'Record decision']);
-  return { state: 'completed', last_message: 'Recorded.' };
+  return reportResult(request);
 };
 const followupText = (status = 'draft') => `---\nslug: auth-refresh-followup-1\nstatus: ${status}\nfollowup_count: 0\ntasks:\n  - id: rotate\n    title: Rotate refresh tokens\n    acceptance: [AC-1]\n---\n\n# Spec: rotation\n\n## Acceptance criteria\n\n- **AC-1**: Refresh tokens rotate.\n`;
 
@@ -114,7 +114,7 @@ describe('reading the thread', () => {
     w.answer('msg_1', [{ text: 'One hour' }, { text: 'No rotation' }]);
     await w.poll();
     assert.deepEqual(agents(), ['implementer', 'reviewer', 'scribe', 'implementer', 'reviewer']);
-    const scribePrompt = w.cao.requests.find((r) => r.agent === 'ginflow-scribe').prompt;
+    const scribePrompt = w.cao.requests.find((r) => r.agent === 'ginflow-scribe').fullPrompt;
     assert.match(scribePrompt, /Which TTL applies\?[\s\S]*Answer: One hour/);
     assert.match(scribePrompt, /Should tokens rotate\?[\s\S]*Answer: No rotation/);
   });
@@ -153,9 +153,9 @@ describe('clarify or narrow: the Scribe records it in the spec and the Task rest
     const request = w.cao.requests[2];
     assert.equal(request.working_directory, worktree());
     assert.equal(request.provider, 'omp');
-    assert.match(request.prompt, /You are the Scribe/);
-    assert.match(request.prompt, /Narrow the spec/);
-    assert.match(request.prompt, /docs\/shaped\/auth-refresh-followup-1\.md/);
+    assert.match(request.fullPrompt, /You are the Scribe/);
+    assert.match(request.fullPrompt, /Narrow the spec/);
+    assert.match(request.fullPrompt, /docs\/shaped\/auth-refresh-followup-1\.md/);
     assert.match(w.git('show', `${BRANCH}:${SPEC}`), /Refresh tokens do not rotate/);
     assert.doesNotMatch(w.git('show', 'shape/auth-refresh:' + SPEC), /do not rotate/); // the Parent Branch is untouched until the PR merges
     assert.deepEqual(w.git('log', '--format=%s', '-3', BRANCH).split('\n'), ['Implement task', 'Record decision', 'Implement task']);
@@ -167,8 +167,8 @@ describe('clarify or narrow: the Scribe records it in the spec and the Task rest
 
     const revision = w.git('rev-parse', `${BRANCH}:${SPEC}`);
     assert.notEqual(revision, w.git('rev-parse', `shape/auth-refresh:${SPEC}`));
-    assert.match(w.cao.requests.at(-1).prompt, new RegExp(`"spec_revision": "${revision}"`));
-    assert.match(w.cao.requests[3].prompt, /do not rotate|Refresh tokens do not rotate/); // the Implementer is given the updated spec
+    assert.match(w.cao.requests.at(-1).fullPrompt, new RegExp(`"spec_revision": "${revision}"`));
+    assert.match(w.cao.requests[3].fullPrompt, /do not rotate|Refresh tokens do not rotate/); // the Implementer is given the updated spec
     const [pr] = w.prs();
     assert.equal(pr.head, BRANCH);
     assert.match(pr.body, new RegExp(`Spec revision: \`${revision}\``));
@@ -186,7 +186,7 @@ describe('clarify or narrow: the Scribe records it in the spec and the Task rest
     assert.equal(state(), 'RECONCILING');
 
     const job = w.cao.requests.at(-1).job_id;
-    w.cao.finish(job, scribe()({ working_directory: worktree() }));
+    w.cao.finish(job, scribe()({ ...w.cao.requests.at(-1), working_directory: worktree() }));
     w.cao.queue(implementer('src/narrowed.js'), reviewer('pass'));
     await w.poll();
     await w.poll();
@@ -300,7 +300,7 @@ describe('fix it manually', () => {
     assert.deepEqual(agents(), ['implementer', 'reviewer', 'reviewer']); // no Implementer: the human did the work
     const review = w.cao.requests.at(-1);
     assert.equal(review.working_directory, worktree());
-    assert.match(review.prompt, /diff --git a\/src\/fix\.js/);
+    assert.match(review.fullPrompt, /diff --git a\/src\/fix\.js/);
     assert.equal(w.prs().length, 1);
     assert.equal(w.prs()[0].head, BRANCH);
     assert.equal(w.workspaces()[0].tokens.state, 'READY_TO_MERGE');
