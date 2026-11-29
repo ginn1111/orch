@@ -2,8 +2,10 @@
 // This module says what a Blocked Run asks and sends it; `task-lifecycle.js` records it (`block`, phase `blocking`) and, once the Inbox has
 // taken it (`postBlock`), makes the Task `blocked`. So an unreachable Inbox changes nothing and a retry never re-runs the review.
 // Kinds (`BLOCKED_KINDS`): escalate, loops_exhausted, dependency_conflict, scribe_failed (`patch: false`), dependency_abandoned, change_requested
-// (a blocked published Task). The patch `{base}...HEAD` goes with every kind but scribe_failed, unless the Task has no base yet (a dependency
+// (a blocked published Task), worker_question (a Decision Boundary raised by a worker that ended its step with `status: question`; its summary is the question). The patch `{base}...HEAD` goes with every kind but scribe_failed, unless the Task has no base yet (a dependency
 // merge that conflicted before the Task started).
+
+import { CHOICES } from './inbox.js';
 
 /** The one spelling of every Blocked Run kind (`task.blocked.kind`). */
 export const BLOCKED_KINDS = Object.freeze({
@@ -13,6 +15,7 @@ export const BLOCKED_KINDS = Object.freeze({
   scribeFailed: 'scribe_failed',
   dependencyAbandoned: 'dependency_abandoned',
   changeRequested: 'change_requested',
+  workerQuestion: 'worker_question',
 });
 
 const SUMMARY = {
@@ -22,10 +25,18 @@ const SUMMARY = {
   [BLOCKED_KINDS.scribeFailed]: (task, title) => `The Scribe could not record the Human Decision for Task ${task.taskId} (${title}).`,
   [BLOCKED_KINDS.dependencyAbandoned]: (task, title) => `Task ${task.taskId} (${title}) depends on a Task that was abandoned.`,
   [BLOCKED_KINDS.changeRequested]: (task, title) => `A change was requested to the published work of Task ${task.taskId} (${title}).`,
+  [BLOCKED_KINDS.workerQuestion]: (task, title) => `A worker asked a question instead of guessing on Task ${task.taskId} (${title}).`,
 };
 
 /** A Blocked Run with no patch and no Decision Boundary questions (the three standard choices are asked). */
 export const blockWithoutPatch = (kind, findings) => ({ kind, findings, questions: [], patch: false });
+
+/** The Blocked Run for a worker's `status: question`: its summary is the one question, with the standard three choices (an answer in words narrows the spec). */
+export const workerQuestionBlock = (role, question) => ({
+  kind: BLOCKED_KINDS.workerQuestion,
+  findings: [`Asked by the ${role} step.`],
+  questions: [{ prompt: question, choices: [CHOICES.narrow, CHOICES.manual, CHOICES.abandon] }],
+});
 
 /** The Blocked Run for heads that conflict when merged (dependency heads, or origin's copy of a published branch). Its patch is the Task's own, when it has a base. */
 export const dependencyConflictBlock = ({ branches, files }) => ({

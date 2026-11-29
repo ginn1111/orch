@@ -392,3 +392,60 @@ describe('abandon', () => {
     assert.deepEqual(w.prs(), []);
   });
 });
+
+describe('a worker that asks instead of guessing', () => {
+  const asks = (summary = 'Should tokens rotate?') => ({ status: 'question', summary });
+  const posts = () => w.inboxCalls().filter((c) => c.argv[2] === 'send_message');
+  const head = () => execFileSync('git', ['-C', w.dirs.repo, 'rev-parse', BRANCH], { encoding: 'utf8' }).trim();
+
+  it('an Implementer question is a Blocked Run with its summary as the question, posted once, with no review', async () => {
+    w.shape();
+    w.cao.queue(implementer('src/refresh.js', asks()));
+    await w.poll();
+    await w.poll();
+
+    assert.deepEqual(agents(), ['implementer']);
+    assert.equal(state(), 'NEED_DECISION');
+    assert.equal(posts().length, 1);
+    assert.match(posts()[0].stdin.body, /Should tokens rotate\?/);
+    assert.match(posts()[0].stdin.body, /worker/i);
+  });
+
+  it('a Reviewer question blocks instead of acting on its verdict', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('pass', {}, asks('Is the TTL in scope?')));
+    await w.poll();
+    await w.poll();
+
+    assert.deepEqual(agents(), ['implementer', 'reviewer']);
+    assert.equal(state(), 'NEED_DECISION');
+    assert.equal(posts().length, 1);
+    assert.match(posts()[0].stdin.body, /Is the TTL in scope\?/);
+  });
+
+  it('answering resumes the Task through the Scribe like any Blocked Run', async () => {
+    w.shape();
+    w.cao.queue(implementer('src/refresh.js', asks()));
+    await w.poll();
+    w.answer('msg_1', [CHOICES.narrow]);
+    w.cao.queue(scribe(), implementer('src/ttl.js'), reviewer('pass'));
+    await w.poll();
+
+    assert.deepEqual(agents(), ['implementer', 'scribe', 'implementer', 'reviewer']);
+  });
+
+  it('a Scribe question is a Blocked Run, its commit dropped', async () => {
+    await blockedThenAnswered(CHOICES.narrow);
+    const before = head();
+    w.cao.queue((request) => {
+      scribe()(request);
+      return reportResult(request, asks('Which spec section?'));
+    });
+    await w.poll();
+
+    assert.equal(head(), before);
+    assert.equal(state(), 'NEED_DECISION');
+    assert.equal(posts().length, 2);
+    assert.match(posts()[1].stdin.body, /Which spec section\?/);
+  });
+});

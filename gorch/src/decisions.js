@@ -19,7 +19,7 @@ import { BLOCKED_KINDS } from './blocked-run.js';
 import { attemptInbox, CHOICE, CHOICES, DEPENDENCY_ABANDONED_CHOICES, questionState } from './inbox.js';
 import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
 import { openFollowUpWorktree } from './stacker.js';
-import { abandoned, decisionTaken, dependencyDropped, followUpRecorded, manualFixed, scribeDropped, scribeRecorded, scribeWorktreeOpened, taskKey } from './task-lifecycle.js';
+import { abandoned, decisionTaken, dependencyDropped, followUpRecorded, manualFixed, scribeDropped, scribeRecorded, scribeWorktreeOpened, taskKey, workerAsked } from './task-lifecycle.js';
 import { readTaskGraph } from './task-graph.js';
 import { parseFrontmatter } from './yaml.js';
 
@@ -101,6 +101,10 @@ async function reconcile(ctx, task, scribeRequest) {
   if (!task.path) scribeWorktreeOpened(ctx, task, openFollowUpWorktree(ctx, task)); // a Task that never started: the Scribe works on its own branch at the shaped commit
   const r = await advanceStep(ctx, task, 'scribe', () => scribeRequest(ctx, task));
   if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('scribe', r)}`);
+  if (r.result.status === 'question') {
+    ctx.git.run('-C', task.path, 'reset', '--hard', task.decision.headBefore);
+    return void workerAsked(ctx, task, 'scribe', r.result.summary);
+  }
   const problem = scribeProblem(ctx, task);
   if (!problem) return task.decision.choice === CHOICE.followUp ? followUpRecorded(ctx, task) : scribeRecorded(ctx, task);
   ctx.git.run('-C', task.path, 'reset', '--hard', task.decision.headBefore);
