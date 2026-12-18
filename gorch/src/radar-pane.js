@@ -7,17 +7,21 @@ import { contacts, renderRadar, select } from './radar.js';
 import { createSpecs } from './spec.js';
 import { loadState } from './state.js';
 
-export function startRadar(config) {
+export function startRadar(config, previewTasks) {
   const { stdin, stdout } = process;
   const env = envWithoutToken();
-  const herdr = createHerdr(config, env);
-  const git = createGit(config.repo, env);
+  const herdr = !previewTasks && createHerdr(config, env);
+  const git = !previewTasks && createGit(config.repo, env);
   let child, timer, next, selected, specs, stateError, notice, lastLog, help;
   let points = [], detail = {};
 
   function inspect() {
     detail = {};
     const task = points.find((p) => p.key === selected)?.task;
+    if (previewTasks) {
+      detail = { title: task.title, limit: 3 };
+      return;
+    }
     if (!task || !specs) return;
     try {
       const { def, protocol } = specs.ofTask(task);
@@ -43,9 +47,11 @@ export function startRadar(config) {
 
   function draw() {
     if (stdout.writableNeedDrain) return;
-    const status = child ? 'Polling' : 'Poll in ' + Math.max(0, Math.ceil((next - Date.now()) / 1000)) + 's';
-    const message = help ? 'Arrows cycle / Enter opens workspace / q stops polling' : notice || stateError || lastLog;
-    const frame = renderRadar({ points, key: selected, detail, status, message, width: stdout.columns - 1, height: stdout.rows });
+    const status = previewTasks ? 'PREVIEW' : child ? 'Polling' : 'Poll in ' + Math.max(0, Math.ceil((next - Date.now()) / 1000)) + 's';
+    const hint = previewTasks ? 'Arrows cycle / q closes preview' : 'Arrows cycle / Enter opens workspace / q stops polling';
+    const message = help ? hint : notice || stateError || lastLog;
+
+    const frame = renderRadar({ preview: !!previewTasks, points, key: selected, detail, status, message, width: stdout.columns - 1, height: stdout.rows });
     stdout.write('\x1b[H' + frame.replaceAll('\r\n', '\x1b[K\r\n') + '\x1b[K\x1b[J');
   }
 
@@ -94,7 +100,8 @@ export function startRadar(config) {
         inspect();
       } else if (key.name === 'return') {
         const id = points.find((p) => p.key === selected)?.task.workspaceId;
-        if (!id) notice = 'No open workspace for this Task';
+        if (previewTasks) notice = 'Sample Task / no live workspace';
+        else if (!id) notice = 'No open workspace for this Task';
         else {
           try { herdr.focusWorkspace(id); }
           catch (error) { notice = 'Focus failed: ' + error.message; }
@@ -104,10 +111,16 @@ export function startRadar(config) {
     draw();
   });
   stdout.write('\x1b[?1049h\x1b[?25l');
-  refresh();
-  runPoll();
+  if (previewTasks) {
+    points = contacts(previewTasks);
+    selected = select(points);
+    inspect();
+  } else {
+    refresh();
+    runPoll();
+    setInterval(refresh, 5000);
+  }
   draw();
   stdout.on('resize', draw);
-  setInterval(refresh, 5000);
   setInterval(draw, 125);
 }

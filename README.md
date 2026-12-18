@@ -95,6 +95,8 @@ It prints `All prerequisites hold: ...` and exits 0, or one line per missing pie
 
 ## Usage
 
+Preview the interactive radar with twelve sample Tasks using `npm run radar` from the repository root or `herdr plugin pane open --plugin gorch --entrypoint preview` in Herdr. The preview skips configuration, live state and polling. Use the arrows to inspect Tasks and **q** to exit.
+
 ### 1. Start polling
 
 gorch works in **Polls**: one pass that moves every Task as far forward as it can. Open the long-lived poller pane:

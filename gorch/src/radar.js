@@ -79,7 +79,7 @@ function scope(points, key, width, height, now) {
   return rows.map((row) => row.join(''));
 }
 
-export function renderRadar({ points, key, detail = {}, message = '', status, width, height, now = Date.now() }) {
+export function renderRadar({ preview = false, points, key, detail = {}, message = '', status, width, height, now = Date.now() }) {
   const clip = (s, n = width) => clean(s).slice(0, n);
   const index = points.findIndex((p) => p.key === key);
   const t = points[index]?.task;
@@ -113,6 +113,6 @@ export function renderRadar({ points, key, detail = {}, message = '', status, wi
     paint(green, clip(`GORCH / RADAR   ${points.length} tasks   ${status}`)), ...body,
     width >= 39 ? legend : clip('Wait > Build > Review > PR > Done'),
     paint(dim, clip(message || 'Outer to inner  /  [ ] selected')),
-    clip('Arrows select | Enter focus | ? help | q quit'),
+    clip(preview ? 'Arrows select | ? help | q quit' : 'Arrows select | Enter focus | ? help | q quit'),
   ].join('\r\n');
 }

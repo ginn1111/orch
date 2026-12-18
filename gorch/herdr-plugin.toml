@@ -13,6 +13,12 @@ title = "gorch poller"
 placement = "split"
 command = ["node", "bin/watcher.js", "loop"]
 
+[[panes]]
+id = "preview"
+title = "gorch radar preview"
+placement = "split"
+command = ["node", "bin/radar-preview.js"]
+
 # One poll: bind to a key, or call it from a systemd timer / launchd job: `herdr plugin action invoke gorch.poll`.
 [[actions]]
 id = "poll"
