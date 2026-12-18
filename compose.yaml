@@ -1,0 +1,45 @@
+# The hand-run integration check in a container: `docker compose run --rm integration [check args]`.
+# See gorch/USAGE.md -> Running it in Docker. `node --test` does not run here.
+services:
+  integration:
+    build: docker/integration
+    image: orch-integration-check
+    init: true
+    stdin_open: true
+    tty: true
+    working_dir: /work
+    env_file:
+      - path: docker/integration/integration.env
+        required: false
+    volumes:
+      # The code under test, read-only: the check works in throwaway clones under /tmp.
+      - type: bind
+        source: .
+        target: /work
+        read_only: true
+      # The agent's login and settings. Never created: without ~/.omp on the host, compose refuses to start.
+      - type: bind
+        source: ${HOME}/.omp
+        target: /root/.omp
+        bind:
+          create_host_path: false
+      # Your own GitHub login (never the bot's): `docker compose run --rm integration gh auth login` once.
+      - type: volume
+        source: gh-config
+        target: /root/.config/gh
+      # A GitHub App private key, if the bot is an App: docker/integration/secrets/github-app.pem.
+      - type: bind
+        source: ./docker/integration/secrets
+        target: /run/secrets/ginflow
+        read_only: true
+        bind:
+          create_host_path: true
+      # Saved responses (--out), kept after the container exits.
+      - type: bind
+        source: ./.local/integration-check
+        target: /out
+        bind:
+          create_host_path: true
+
+volumes:
+  gh-config: {}
