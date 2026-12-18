@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createWorld, implementer, reportResult, reviewer, specText, TOKEN } from '../testkit/world.js';
+import { createWorld, implementer, reportResult, stepDirOf, reviewer, specText, TOKEN } from '../testkit/world.js';
 
 let w;
 beforeEach(async () => {
@@ -334,7 +334,8 @@ describe('step tabs', () => {
     await w.poll();
     assert.deepEqual(stepTabs(), []);
     const state = JSON.parse(readFileSync(file, 'utf8'));
-    state.tabs.push(late);
+    state.tabs.push({ ...late, tab_id: 'operator', label: 'ginflow-implementer-notes' }, late);
+    writeFileSync(`${w.dirs.state}/requests.jsonl`, JSON.stringify({ action: 'rerun', task: 'auth-refresh/api' }) + '\n');
     writeFileSync(file, JSON.stringify(state));
 
     const [request] = w.cao.requests;
@@ -342,7 +343,7 @@ describe('step tabs', () => {
     w.cao.queue(reviewer('fail', { defects: [{ id: 'D1', severity: 'major', description: 'x' }] }), implementer('src/more.js'), reviewer('pass'));
     implementer()(request);
     await w.poll();
-    assert.deepEqual(stepTabs().map((t) => t.label), ['implementer #2', 'reviewer #2']); // #1 was found, renamed, then closed
+    assert.deepEqual(stepTabs().map((t) => t.label), ['ginflow-implementer-notes', 'implementer #2', 'reviewer #2']); // #1 was found, renamed, then closed
   });
 
   it('closes the tab of a step that errored before the role\'s next step', async () => {
@@ -430,3 +431,18 @@ describe('step tabs', () => {
     assert.deepEqual(stepTabs(), []);
   });
 });
+
+for (const result of [{ status: 'done' }, { status: 'question', summary: {} }]) {
+  it(`retries a malformed ${result.status} result without advancing or blocking`, async () => {
+    w.shape();
+    w.cao.queue((request) => {
+      implementer()(request);
+      writeFileSync(`${stepDirOf(request)}/result.json`, JSON.stringify(result));
+      return { state: 'completed' };
+    });
+    await w.poll();
+    assert.equal(w.stateFile().tasks['auth-refresh/api'].phase, 'implement');
+    assert.equal(w.cao.requests.length, 1);
+    assert.equal(w.inboxMessages().length, 0);
+  });
+}

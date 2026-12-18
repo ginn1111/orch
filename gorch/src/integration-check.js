@@ -3,6 +3,7 @@
 // and step-file judgements, and the pass/fail report.
 // Nothing here touches a real tool; the script passes in what it read. Never part of CI: the script itself needs logged-in
 // harnesses, the Inbox turned on, a bot token and model credits.
+import { isCaoTabName, settledTabName } from './tab-names.js';
 import { InboxRefused, InboxUnreachable, questionState } from './inbox.js';
 
 export const USAGE = `Ginflow integration check: runs the plugin against the real CAO, Plannotator Inbox, Herdr and a sandbox GitHub repository.
@@ -280,13 +281,7 @@ export const describeDiff = (d) =>
 
 // ---- Task Workspace: tabs, step files, the timed-out step -------------------------------------------------------------
 
-const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** CAO's name for a running step's tab: `{agent}-{4 hex}`. */
-export const isCaoTabName = (label, agent) => new RegExp(`^${escapeRegExp(agent)}-[0-9a-f]{4}$`).test(label ?? '');
-
-/** The plugin's name for a settled step's tab. */
-export const settledTabName = (role, attempt) => `${role} #${attempt}`;
+export { isCaoTabName, settledTabName } from './tab-names.js';
 
 /**
  * Judge one step's tab from what the check saw: `running` is its label sampled while the step ran (undefined when never seen), `settled` its

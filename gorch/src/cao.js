@@ -8,6 +8,7 @@
 //   verdict      the Review Verdict block, written by the Reviewer
 // The step directories stay until the Task merges or is abandoned (`removeStepFiles`), so a step's files can be read after the fact.
 // A completed step with no valid result.json (or a Reviewer step with no verdict file) is an error, like a step with `status: error`.
+import { isCaoTabName, settledTabName } from './tab-names.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -97,7 +98,7 @@ export function readResult(dir) {
   if (!existsSync(path)) return { error: 'the step finished without writing result.json' };
   try {
     const json = JSON.parse(readFileSync(path, 'utf8'));
-    if (RESULT_STATUSES.includes(json?.status)) return { status: json.status, summary: String(json.summary ?? '') };
+    if (RESULT_STATUSES.includes(json?.status) && typeof json.summary === 'string') return { status: json.status, summary: json.summary };
   } catch {
     // fall through
   }
@@ -148,10 +149,10 @@ function tabIds(ctx, task) {
   }
 }
 
-/** The step's tab: the Task Workspace's new tab whose label starts with the agent profile (CAO names it `{agent}-{4 hex}`). */
+/** The step's tab: the Task Workspace's new tab whose label matches the agent profile and suffix (CAO names it `{agent}-{4 hex}`). */
 function findStepTab(ctx, task, agent, before) {
   try {
-    return ctx.herdr.listTabs(task.workspaceId).find((tab) => !before.includes(tab.tab_id) && tab.label.startsWith(`${agent}-`))?.tab_id;
+    return ctx.herdr.listTabs(task.workspaceId).find((tab) => !before.includes(tab.tab_id) && isCaoTabName(tab.label, agent))?.tab_id;
   } catch (error) {
     ctx.log(`${taskKey(task)}: herdr could not list tabs: ${error.message}`);
   }
@@ -176,7 +177,7 @@ function renameSettledTab(ctx, task) {
   const { role, attempt, tabId } = task.step;
   if (!tabId) return;
   try {
-    ctx.herdr.renameTab(tabId, `${role} #${attempt}`);
+    ctx.herdr.renameTab(tabId, settledTabName(role, attempt));
   } catch (error) {
     ctx.log(`${taskKey(task)}: herdr could not rename the ${role} tab: ${error.message}`);
   }
