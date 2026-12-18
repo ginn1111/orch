@@ -40,6 +40,39 @@ check "checkout is read-only" in_image '! touch /work/.probe 2>/dev/null'
 check "omp login mounted" in_image 'test -d /root/.omp/natives/19.6.1'
 check ".omp mount never creates the host dir" sh -c 'docker compose -f compose.yaml config | grep -q "create_host_path: false"'
 
+# ---- startup and the check (the real entrypoint) ---------------------------------------------------------------
+# in_container ARGS...: run the service as an operator would, without a terminal.
+in_container() { docker compose run --rm -T integration "$@"; }
+# expect NAME STATUS PATTERN ARGS...: PASS when `in_container ARGS...` exits STATUS and its output matches PATTERN (grep -E).
+expect() {
+  local name=$1 want=$2 pattern=$3 out got
+  shift 3
+  out=$(in_container "$@" 2>&1)
+  got=$?
+  if [ "$got" -eq "$want" ] && printf '%s' "$out" | grep -qE -- "$pattern"; then pass "$name"; else fail "$name" "exit $got; $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"; fi
+}
+# The doctor ran, and none of the tools the container starts is reported missing (only GitHub lines may be).
+doctor_sees_local_tools() {
+  local out
+  out=$(in_container --prereqs-only 2>&1)
+  printf '%s' "$out" | grep -qE 'Prerequisites missing|All prerequisites hold' || { printf '%s' "$out"; return 1; }
+  ! printf '%s' "$out" | grep -E '^  - (cao-server|CAO settings|herdr|Inbox):'
+}
+
+check "herdr running after startup" in_container bash -c 'herdr status server | grep -qx "status: running"'
+expect "CAO backend is herdr" 0 'herdr' cao config get terminal.backend
+expect "CAO herdr session is default" 0 'default' cao config get terminal.herdr_session
+check "agent profiles installed" in_container bash -c 'for a in ginflow-implementer ginflow-reviewer ginflow-scribe; do ls /root/.aws/cli-agent-orchestrator/agent-context | grep -q "^$a" || exit 1; done'
+check "cao-server answers" in_container curl -s -o /dev/null http://localhost:9889/health
+check "Inbox on" in_container plannotator inbox status
+expect "--help reaches the check" 0 'Options:' --help
+expect "--timeout value kept" 0 'Options:' --timeout 30 --help
+expect "unknown option rejected" 2 'unknown option --bogus' --bogus
+check "doctor sees every local tool" doctor_sees_local_tools
+check "second run starts clean" doctor_sees_local_tools
+check "/out is writable" in_container bash -c 'touch /out/.smoke-probe && rm /out/.smoke-probe'
+check "/out is .local/integration-check on the host" sh -c 'docker compose -f compose.yaml config | grep -B1 "target: /out" | grep -q "source: .*/\.local/integration-check$"'
+
 # ---- summary -----------------------------------------------------------------------------------------------------
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed"

@@ -222,6 +222,28 @@ Without `--prereqs-only` the integration check drives a throwaway four-Task spec
 
 The saved responses (`--out`) include `CAO handoff-results (timed-out step)` and one `Herdr tab list` per Task: attach the timed-out step's PASS line to the sub-issue as the recorded result.
 
+### Running it in Docker
+
+`compose.yaml` at the repository root runs the doctor and the integration check in a container that holds every real tool, pinned: Herdr 0.9.5, CAO v2.5.5, Plannotator 0.29.32, `omp` 19.6.1 and `gh`. On start it runs `herdr server`, sets CAO's `terminal.backend = herdr` and `terminal.herdr_session = default` before `cao-server` starts (so the restart caveat above never applies), installs the agent profiles from `.ginflow/agents/`, and turns on the container's own Inbox. `node --test` does not run there.
+
+Once:
+
+1. Log in to `omp` on your machine. Your `~/.omp` is mounted read-write, so the agents use that account and its settings. Without `~/.omp`, compose refuses to start.
+2. Copy `docker/integration/integration.env.example` to `docker/integration/integration.env` (untracked) and fill it in: `GINFLOW_SANDBOX_REPO`, and the bot's token or GitHub App. An App's private key goes in `docker/integration/secrets/github-app.pem` (untracked). A `.ginflow/.env.local` in your checkout overrides these settings.
+3. Log in to `gh` as yourself, never as the bot: `docker compose run --rm integration gh auth login`. The login is kept in the `gh-config` Docker volume.
+
+Then:
+
+```sh
+docker compose build
+docker compose run --rm integration --prereqs-only   # the doctor
+docker compose run --rm integration                  # the full check; any arguments go to integration-check.js
+```
+
+Your checkout is mounted read-only, so the check runs the code you have now, with no rebuild. The saved responses land in `.local/integration-check/<UTC time>/` unless you pass `--out` (a path inside the container, such as `/out/mine`). A terminal is attached, so the two Inbox prompts work; add `--no-prompt` to skip them.
+
+A tool that does not come up stops the check with exit 3 and the end of its log. Any other command (`bash`, `gh ...`, `cao ...`) runs after the same startup, even when a tool failed, so you can look around. `bash docker/integration/smoke-test.sh` checks the image itself: versions, startup and argument passing, with no credentials and no model credits.
+
 ## When something is wrong
 
 - `another poll is running; skipping`: a Poll holds the lock. Harmless.

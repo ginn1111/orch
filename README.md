@@ -188,6 +188,9 @@ Keybinding examples are in [gorch/herdr-plugin.toml](gorch/herdr-plugin.toml).
 ```sh
 node --test                                    # unit and scenario tests, with fake gh, herdr, plannotator and CAO
 node gorch/bin/integration-check.js --help     # end-to-end check against real tools (by hand, costs model credits)
+docker compose run --rm integration            # the same check in a container with every tool installed
 ```
+
+The container setup is in [gorch/USAGE.md → Running it in Docker](gorch/USAGE.md#running-it-in-docker).
 
 Issues and specs are tracked in [GitHub Issues](https://github.com/ginn1111/orch/issues).
