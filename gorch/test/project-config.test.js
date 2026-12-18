@@ -99,3 +99,37 @@ describe('project file credentials safety', () => {
     assert.equal(warn.mock.callCount(), 0);
   });
 });
+
+describe('values in the project file and numeric settings', () => {
+  it('strips a trailing comment from an unquoted value, and keeps a # without a space before it', () => {
+    const repo = repoWith('GINFLOW_CAO_URL=http://cao:1 # local\nGINFLOW_DEFAULT_BRANCH=trunk#1\n');
+    const config = loadConfig({ GINFLOW_REPO: repo });
+    assert.equal(config.caoUrl, 'http://cao:1');
+    assert.equal(config.defaultBranch, 'trunk#1');
+  });
+
+  it('strips a trailing comment after a quoted value, and keeps a # inside the quotes', () => {
+    const repo = repoWith('GINFLOW_INBOX_COMMAND="my inbox #2" # mine\nGINFLOW_DEFAULT_BRANCH=\'dev\'  # x\n');
+    const config = loadConfig({ GINFLOW_REPO: repo });
+    assert.equal(config.inboxCommand, 'my inbox #2');
+    assert.equal(config.defaultBranch, 'dev');
+  });
+
+  for (const [name, value] of [['not a number', 'soon'], ['empty', ''], ['zero', '0'], ['negative', '-5'], ['infinite', 'Infinity']]) {
+    for (const key of ['GINFLOW_POLL_INTERVAL', 'GINFLOW_SUBMIT_GRACE_MS']) {
+      it(`rejects ${key} that is ${name}`, () => {
+        assert.throws(() => loadConfig({ GINFLOW_REPO: repoWith(null), [key]: value }), new RegExp(`${key} must be a positive number`));
+      });
+    }
+  }
+
+  it('rejects a commented-out number left in the project file as the value', () => {
+    assert.throws(() => loadConfig({ GINFLOW_REPO: repoWith('GINFLOW_POLL_INTERVAL=# 60\n') }), /GINFLOW_POLL_INTERVAL must be a positive number/);
+  });
+
+  it('takes a positive number, with a trailing comment', () => {
+    const config = loadConfig({ GINFLOW_REPO: repoWith('GINFLOW_POLL_INTERVAL=30 # seconds\n'), GINFLOW_SUBMIT_GRACE_MS: '250' });
+    assert.equal(config.pollIntervalSeconds, 30);
+    assert.equal(config.submitGraceMs, 250);
+  });
+});

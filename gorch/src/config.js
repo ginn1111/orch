@@ -22,7 +22,7 @@ const warnOnce = (key, message) => {
   console.error(`warning: ${message}`);
 };
 
-/** `KEY=value` lines (`#` comments, optional `export `, optional matching quotes; no interpolation) of the project file, or {} when absent. */
+/** `KEY=value` lines (`#` comments, also after a value when a space comes before the `#`; optional `export `, optional matching quotes; no interpolation) of the project file, or {} when absent. */
 export function readProjectFile(repo) {
   const path = join(repo, PROJECT_FILE);
   let text;
@@ -40,7 +40,8 @@ export function readProjectFile(repo) {
     if (!match) throw new Error(`${path}:${index + 1}: expected KEY=value`);
     const [, key, rest] = match;
     if (!PROJECT_KEYS.has(key)) throw new Error(`${path}:${index + 1}: ${key} cannot be set here${key === 'GINFLOW_REPO' ? ' (this file is found through it)' : ''}`);
-    values[key] = rest.replace(/^(["'])(.*)\1$/, '$2');
+    const quoted = rest.match(/^(["'])(.*?)\1(?:\s+#.*)?$/);
+    values[key] = quoted ? quoted[2] : rest.replace(/\s+#.*$/, '');
   });
   if (CREDENTIAL_KEYS.some((k) => k in values)) {
     if ((statSync(path).mode & 0o077) !== 0) warnOnce(`mode:${path}`, `${path} holds GitHub credentials and is accessible to others; run \`chmod 600 ${path}\``);
@@ -63,6 +64,13 @@ function loadGithubApp(env, file, githubToken) {
   if (privateKeyPath === undefined) throw new Error('GitHub App: an App ID is set but no private key path (GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH)');
   if (githubToken) throw new Error('both a GitHub token (GINFLOW_GITHUB_TOKEN / githubToken) and a GitHub App are configured; the bot has one identity, so keep only one');
   return { id: String(id), privateKeyPath: expandHome(String(privateKeyPath)), apiUrl: 'https://api.github.com' };
+}
+
+/** A setting that must be a finite number above zero: a bad one would make the watcher poll in a tight loop, or abort every submit at once. */
+function positiveNumber(name, value) {
+  const number = typeof value === 'string' && value.trim() === '' ? NaN : Number(value);
+  if (!Number.isFinite(number) || number <= 0) throw new Error(`${name} must be a positive number, got ${JSON.stringify(value)}`);
+  return number;
 }
 
 export function loadConfig(env = process.env) {
@@ -96,8 +104,8 @@ export function loadConfig(env = process.env) {
     // Set when the bot is a GitHub App: `withInstallationToken` (`github-app.js`) turns it into `githubToken` for each Poll.
     githubApp,
     herdrBin: env.HERDR_BIN_PATH ?? 'herdr',
-    pollIntervalSeconds: Number(get('GINFLOW_POLL_INTERVAL', 'pollIntervalSeconds') ?? 90),
-    submitGraceMs: Number(get('GINFLOW_SUBMIT_GRACE_MS', 'submitGraceMs') ?? 5000),
+    pollIntervalSeconds: positiveNumber('GINFLOW_POLL_INTERVAL', get('GINFLOW_POLL_INTERVAL', 'pollIntervalSeconds') ?? 90),
+    submitGraceMs: positiveNumber('GINFLOW_SUBMIT_GRACE_MS', get('GINFLOW_SUBMIT_GRACE_MS', 'submitGraceMs') ?? 5000),
   };
 }
 
