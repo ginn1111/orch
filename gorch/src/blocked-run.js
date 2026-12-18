@@ -24,7 +24,7 @@ const SUMMARY = {
   [BLOCKED_KINDS.loopsExhausted]: (task, title, maxLoops) => `Task ${task.taskId} (${title}) still has defects after ${maxLoops} review loops.`,
   [BLOCKED_KINDS.dependencyConflict]: (task, title) => `Task ${task.taskId} (${title}) could not take its dependencies' reviewed work: it conflicts when merged.`,
   [BLOCKED_KINDS.scribeFailed]: (task, title) => `The Scribe could not record the Human Decision for Task ${task.taskId} (${title}).`,
-  [BLOCKED_KINDS.humanCommitWaiting]: (task, title) => `Task ${task.taskId} (${title}) could not start: a human commit exists in its WAITING worktree, and starting would have reset it away.`,
+  [BLOCKED_KINDS.humanCommitWaiting]: (task, title) => `Task ${task.taskId} (${title}) could not start: a human commit or uncommitted edit exists in its WAITING worktree, and starting would have reset it away.`,
   [BLOCKED_KINDS.dependencyAbandoned]: (task, title) => `Task ${task.taskId} (${title}) depends on a Task that was abandoned.`,
   [BLOCKED_KINDS.changeRequested]: (task, title) => `A change was requested to the published work of Task ${task.taskId} (${title}).`,
   [BLOCKED_KINDS.workerQuestion]: (task, title) => `A worker asked a question instead of guessing on Task ${task.taskId} (${title}).`,
@@ -47,10 +47,10 @@ export const dependencyConflictBlock = ({ branches, files }) => ({
   questions: [],
 });
 
-/** The Blocked Run for a commit a human made in a WAITING Task's worktree: the Task did not start, so nothing was reset or discarded. */
+/** The Blocked Run for a commit or an uncommitted edit a human made in a WAITING Task's worktree: the Task did not start, so nothing was reset or discarded. */
 export const humanCommitBlock = () => ({
   kind: BLOCKED_KINDS.humanCommitWaiting,
-  findings: ['A human commit exists in the WAITING worktree; it was not reset onto the first dependency\'s reviewed head.'],
+  findings: ['A human commit exists in the WAITING worktree, or it has uncommitted changes to tracked files; it was not reset onto the first dependency\'s reviewed head.'],
   questions: [],
 });
 

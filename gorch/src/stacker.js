@@ -2,7 +2,7 @@
 // workspace), keeps a started Task on its dependencies' latest reviewed heads, and picks the branch its PR targets.
 //
 //   Start     a Task with no dependencies starts at the shaped commit; one with dependencies waits (WAITING, in its own worktree workspace at
-//             the shaped commit) until every one has passed review, then its worktree is reset to the first head (unless a human committed there: a
+//             the shaped commit) until every one has passed review, then its worktree is reset to the first head (unless a human committed or edited there: a
 //             Blocked Run, `human_commit_waiting`), and its branch takes every dependency's reviewed head: the first head,
 //             with the others merged in (`--no-ff`, in graph order).
 //   Follow    a Task stacked on work that is not reviewed (blocked, being fixed, re-reviewed, abandoned, or itself held) is held; once every
@@ -166,13 +166,14 @@ function takeReviewedHeads(ctx, { path, branch, dependencies }) {
 
 /**
  * Move a WAITING Task's worktree from the shaped commit it was opened at to `start`, its first dependency's reviewed head (`git reset --hard`).
- * Only while the branch is still where it was opened (or already at `start`: a crash after the reset): a commit a human made there is never
- * discarded. Returns false then, and the worktree is left as it is.
+ * Only while the branch is still where it was opened (or already at `start`: a crash after the reset) and no tracked file has uncommitted
+ * edits: what a human did there is never discarded. Returns false then, and the worktree is left as it is.
  */
 function resetToFirstHead(ctx, waiting, start) {
   const head = ctx.git.revParse(waiting.branch);
   if (head === start) return true;
   if (head !== waiting.openedAt) return false;
+  if (ctx.git.run('-C', waiting.path, 'status', '--porcelain', '--untracked-files=no') !== '') return false; // untracked files survive a reset
   ctx.git.run('-C', waiting.path, 'reset', '--hard', start);
   return true;
 }

@@ -96,3 +96,17 @@ describe('a WAITING record persisted before Task Workspaces had a worktree', () 
     assert.equal(existsSync(client.path), true);
   });
 });
+
+describe('an uncommitted edit in a WAITING worktree', () => {
+  it('is never reset away: the Task is a Blocked Run at start', async () => {
+    await waitingClientWhoseDependencyPassed();
+    writeFileSync(`${CLIENT_DIR()}/README.md`, '# edited by a human, not committed\n');
+    await w.poll();
+    await w.poll();
+
+    assert.equal(readFileSync(`${CLIENT_DIR()}/README.md`, 'utf8'), '# edited by a human, not committed\n');
+    const [message] = w.inboxMessages().filter((m) => m.thread === 'ginflow/auth-refresh/client');
+    assert.match(message.body ?? JSON.stringify(message), /human commit exists in the WAITING worktree/);
+    assert.equal(w.cao.requests.filter((r) => r.working_directory.endsWith('/client')).length, 0);
+  });
+});
