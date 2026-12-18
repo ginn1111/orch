@@ -79,7 +79,10 @@ function reportRejections(ctx) {
     try {
       handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} · rejected` });
       ctx.herdr.reportTokens(handoff.workspaceId, { state: 'REJECTED' });
-      ctx.herdr.openStatusPane(handoff.workspaceId, statusCommand(ctx.config, '--rejected', key));
+      if (!handoff.statusPane) {
+        ctx.herdr.openStatusPane(handoff.workspaceId, statusCommand(ctx.config, '--rejected', key));
+        handoff.statusPane = true; // saved below even when the notification fails: the pane is opened once
+      }
       ctx.herdr.notify(`Spec ${name} rejected`, `${handoff.rejected}. ${REJECTION_REMEDY}`);
       handoff.reported = true;
     } catch (error) {

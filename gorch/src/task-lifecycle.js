@@ -111,9 +111,9 @@ export function addWaiting(ctx, { handoff, def }, { workspaceId, path, branch },
  * `humanCommit` (the branch of its WAITING worktree moved, so it was not reset onto its first dependency) it is a Blocked Run at the branch head.
  */
 export function begin(ctx, { handoff, def }, { base, branch, path, workspaceId, depHeads, conflict, humanCommit, commit }) {
-  const previous = ctx.state.tasks[taskKey(taskRef(handoff, def))]; // a waiting record: what a Blocked Run and its decision left stays
+  const previous = ctx.state.tasks[taskKey(taskRef(handoff, def))]; // a waiting record: what a Blocked Run and its decision left, and its workspace set-up, stay
   const task = { ...taskRef(handoff, def), handoffKey: handoffKeyOf(handoff), base: conflict || humanCommit ? null : base, branch, path, workspaceId, phase: 'implement', step: null, depHeads };
-  for (const field of ['droppedDeps', 'blockSeq']) if (previous?.[field] !== undefined) task[field] = previous[field];
+  for (const field of ['droppedDeps', 'blockSeq', 'statusPane', 'reportedTokens', 'tabs']) if (previous?.[field] !== undefined) task[field] = previous[field];
   ctx.state.tasks[taskKey(task)] = task;
   if (conflict) return blockOnConflict(ctx, task, conflict, commit);
   if (humanCommit) return blockOnHumanCommit(ctx, task);
