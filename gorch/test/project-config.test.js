@@ -133,3 +133,9 @@ describe('values in the project file and numeric settings', () => {
     assert.equal(config.submitGraceMs, 250);
   });
 });
+
+it('rejects blank project credentials even when an operator token is available', () => {
+  for (const value of ['GINFLOW_GITHUB_TOKEN=', 'GINFLOW_GITHUB_TOKEN="  "', 'GINFLOW_GITHUB_APP_ID=']) {
+    assert.throws(() => loadConfig({ GINFLOW_REPO: repoWith(value), GH_TOKEN: 'operator' }), /cannot be empty/);
+  }
+});

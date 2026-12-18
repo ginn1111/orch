@@ -42,6 +42,7 @@ export function readProjectFile(repo) {
     if (!PROJECT_KEYS.has(key)) throw new Error(`${path}:${index + 1}: ${key} cannot be set here${key === 'GINFLOW_REPO' ? ' (this file is found through it)' : ''}`);
     const quoted = rest.match(/^(["'])(.*?)\1(?:\s+#.*)?$/);
     values[key] = quoted ? quoted[2] : rest.replace(/\s+#.*$/, '');
+    if (CREDENTIAL_KEYS.includes(key) && !values[key].trim()) throw new Error(`${path}:${index + 1}: ${key} cannot be empty`);
   });
   if (CREDENTIAL_KEYS.some((k) => k in values)) {
     if ((statSync(path).mode & 0o077) !== 0) warnOnce(`mode:${path}`, `${path} holds GitHub credentials and is accessible to others; run \`chmod 600 ${path}\``);
