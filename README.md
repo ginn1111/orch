@@ -39,6 +39,8 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md). The design is in [P
 ### Prerequisites
 
 - **Node.js 20+**. gorch has no npm dependencies.
+- **A Rust toolchain** (stable, with `cargo`) to build the Task radar renderer, which is drawn by Ratatui.
+- **A Nerd Font Mono** in the terminal that runs Herdr, so the radar icons take one cell each.
 - **Herdr 0.8.0 or later**, running (`herdr status server` says running). Linux or macOS.
 - **CAO** (`cao-server`), reachable (default `http://localhost:9889`), with its Herdr terminal backend so each agent step opens as a tab in its Task Workspace:
 
@@ -57,6 +59,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md). The design is in [P
 ```sh
 git clone git@github.com:ginn1111/orch.git
 cd orch
+npm run radar:build         # builds the radar renderer (gorch/radar/target/release/gorch-radar)
 node --test                 # optional: run the test suite
 herdr plugin link gorch
 ```
@@ -95,7 +98,7 @@ It prints `All prerequisites hold: ...` and exits 0, or one line per missing pie
 
 ## Usage
 
-Preview the interactive radar with twelve sample Tasks using `npm run radar` from the repository root or `herdr plugin pane open --plugin gorch --entrypoint preview` in Herdr. The preview skips configuration, live state and polling. Use the arrows to inspect Tasks and **q** to exit.
+Preview the interactive radar with twelve sample Tasks using `npm run radar` from the repository root or `herdr plugin pane open --plugin gorch --entrypoint preview` in Herdr. The preview skips configuration, live state and polling. Use the arrows to inspect Tasks and **q** to exit. If the renderer is not built, the command prints the build step (`npm run radar:build`). Set `GINFLOW_RADAR_BIN` to use a binary from another path.
 
 ### 1. Start polling
 
@@ -107,7 +110,9 @@ herdr plugin pane open --plugin gorch --entrypoint poller
 
 The pane opens a live radar. Each point represents one Task. From the outside in, the rings show waiting, implementation, review, published PRs and merged Tasks. Red points pulse while a decision is pending or being applied. They stay on the last observed ring. On startup the radar estimates that ring from the PR when available. An × marks an abandoned Task.
 
-Use the arrows to cycle through Tasks by Spec and Task ID. **Enter** focuses the selected workspace if it is still open. **?** toggles help and **q** stops the poller. In a narrow pane the inspector moves below the scope. If space runs out, a scrolling list replaces the scope.
+Use the arrows or the mouse wheel to cycle through Tasks by Spec and Task ID, or click a point (or a row of the list) to select it. Clicking the selected Task only selects it. **Enter** focuses the selected workspace if it is still open. **?** toggles help and **q** stops the poller. In a narrow pane the inspector moves below the scope. If space runs out, a scrolling list replaces the scope.
+
+The radar needs a **Nerd Font Mono** font and captures the mouse, so a plain drag no longer selects text in the pane: hold **Shift** (**Option** on macOS in most terminals) while dragging to select text.
 
 For a single poll, schedule `herdr plugin action invoke gorch.poll` from a systemd timer or launchd job. The default interval is 90 seconds (`GINFLOW_POLL_INTERVAL`).
 
