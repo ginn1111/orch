@@ -19,7 +19,10 @@ async function once() {
 }
 
 if (mode === 'poll') process.exit(await once());
-else if (mode === 'loop') {
+else if (mode === 'loop' && process.stdin.isTTY && process.stdout.isTTY && process.env.TERM !== 'dumb') {
+  const { startRadar } = await import('../src/radar-pane.js');
+  startRadar(config);
+} else if (mode === 'loop') {
   for (;;) {
     await once();
     await new Promise((resolve) => setTimeout(resolve, config.pollIntervalSeconds * 1000));

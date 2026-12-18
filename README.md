@@ -103,7 +103,11 @@ gorch works in **Polls**: one pass that moves every Task as far forward as it ca
 herdr plugin pane open --plugin gorch --entrypoint poller
 ```
 
-or schedule `herdr plugin action invoke gorch.poll` from a systemd timer or launchd job. The default interval is 90 seconds (`GINFLOW_POLL_INTERVAL`).
+The pane opens a live radar. Each point represents one Task. From the outside in, the rings show waiting, implementation, review, published PRs and merged Tasks. Red points pulse while a decision is pending or being applied. They stay on the last observed ring. On startup the radar estimates that ring from the PR when available. An × marks an abandoned Task.
+
+Use the arrows to cycle through Tasks by Spec and Task ID. **Enter** focuses the selected workspace if it is still open. **?** toggles help and **q** stops the poller. In a narrow pane the inspector moves below the scope. If space runs out, a scrolling list replaces the scope.
+
+For a single poll, schedule `herdr plugin action invoke gorch.poll` from a systemd timer or launchd job. The default interval is 90 seconds (`GINFLOW_POLL_INTERVAL`).
 
 ### 2. Shape and hand off a spec
 

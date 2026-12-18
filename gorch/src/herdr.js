@@ -17,6 +17,7 @@ export function createHerdr(config, env) {
     openWorktree: ({ path, label }) => call('worktree', 'open', '--cwd', config.repo, '--path', path, '--label', label, '--no-focus').workspace.workspace_id,
     /** A workspace with no worktree (Parent PR, rejected spec). */
     createWorkspace: ({ label }) => call('workspace', 'create', '--cwd', config.repo, '--label', label, '--no-focus').workspace.workspace_id,
+    focusWorkspace: (workspaceId) => void call('workspace', 'focus', workspaceId),
     closeWorkspace: (workspaceId) => void call('workspace', 'close', workspaceId),
     removeWorktree: (workspaceId) => void call('worktree', 'remove', '--workspace', workspaceId),
     /** Report several tokens at once: `{ state, step, loop, pr }`. */
