@@ -6,3 +6,4 @@ node_modules/
 docker/integration/integration.env
 docker/integration/secrets/
 .scripting/
+gorch/radar-prototype/target/

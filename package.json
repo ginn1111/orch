@@ -3,6 +3,12 @@
   "private": true,
   "type": "module",
   "description": "gorch (gin-orchestrator): Herdr plugin that turns a Shaped Spec into reviewed task PRs (the Ginflow light orchestrator).",
-  "engines": { "node": ">=20" },
-  "scripts": { "radar": "node gorch/bin/radar-preview.js", "test": "node --test" }
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "radar": "node gorch/bin/radar-preview.js",
+    "test": "node --test",
+    "radar:prototype": "cargo run --release --manifest-path gorch/radar-prototype/Cargo.toml --"
+  }
 }
