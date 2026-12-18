@@ -1,6 +1,6 @@
 // Code-review findings on the Task Workspace work, round 2. Mocked seam only; assertions on external results.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
 
@@ -53,5 +53,46 @@ describe('a rejected spec whose notification failed', () => {
     await w.poll();
     assert.equal(w.notifications().length, 1);
     assert.equal(paneRuns('--rejected'), 1);
+  });
+});
+
+describe('a WAITING record persisted before Task Workspaces had a worktree', () => {
+  /** What the older version wrote: a WAITING Task with a workspace only, and no worktree, branch or `openedAt`. */
+  const makeLegacy = () => {
+    w.git('worktree', 'remove', '--force', CLIENT_DIR());
+    w.git('branch', '-D', 'feat/auth-refresh/client');
+    const file = `${w.dirs.state}/ginflow-state.json`;
+    const state = JSON.parse(readFileSync(file, 'utf8'));
+    for (const field of ['path', 'branch', 'openedAt']) delete state.tasks['auth-refresh/client'][field];
+    writeFileSync(file, JSON.stringify(state));
+  };
+
+  it('gets its worktree when its dependency passes, and starts stacked on the dependency', async () => {
+    await waitingClientWhoseDependencyPassed();
+    makeLegacy();
+    assert.equal(existsSync(CLIENT_DIR()), false);
+    w.cao.queue(implementer('src/client.js'), reviewer('pass'));
+    await w.poll();
+
+    assert.equal(w.git('rev-parse', 'feat/auth-refresh/client~1'), w.git('rev-parse', 'feat/auth-refresh/api'));
+    const client = w.stateFile().tasks['auth-refresh/client'];
+    assert.equal(client.path, CLIENT_DIR());
+    assert.equal(client.phase, 'published');
+  });
+
+  it('is given a worktree at the shaped commit while it still waits', async () => {
+    w.shape({ text: stacked() });
+    w.cao.queue(implementer('src/refresh.js'), { state: 'running' });
+    await w.poll();
+    const shaped = w.git('rev-parse', 'shape/auth-refresh');
+    makeLegacy();
+    await w.poll();
+
+    const client = w.stateFile().tasks['auth-refresh/client'];
+    assert.equal(client.phase, 'waiting');
+    assert.equal(client.openedAt, shaped);
+    assert.equal(client.branch, 'feat/auth-refresh/client');
+    assert.equal(w.git('rev-parse', client.branch), shaped);
+    assert.equal(existsSync(client.path), true);
   });
 });

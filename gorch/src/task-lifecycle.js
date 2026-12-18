@@ -307,7 +307,7 @@ export function dependencyDropped(ctx, task, ids) {
   task.droppedDeps = [...(task.droppedDeps ?? []), ...ids];
   delete task.blocked;
   delete task.held;
-  if (task.openedAt) {
+  if (task.openedAt || !task.path) { // never started (a record from before WAITING Tasks had a worktree has no path)
     task.phase = 'waiting';
     return changed(ctx, task, `dropped dependency ${ids.join(', ')}; waits to be stacked on its remaining dependencies`);
   }

@@ -84,6 +84,27 @@ function ensureTaskWorktree(ctx, ref, base) {
   }
 }
 
+/**
+ * A Task recorded before WAITING Tasks had a worktree (no `path`, no `openedAt`) and never started: open its worktree workspace at the shaped
+ * commit now and fill those fields, so it starts, resets, and is decided on like any other WAITING Task. Its old bare workspace is closed.
+ */
+function migrateLegacyWaiting(ctx, task, handoff) {
+  const { workspaceId, path, branch } = ensureTaskWorktree(ctx, task, handoff.commit);
+  const old = task.workspaceId;
+  Object.assign(task, { workspaceId, path, branch, openedAt: handoff.commit });
+  delete task.reportedTokens; // the new workspace shows nothing yet
+  delete task.statusPane;
+  if (old && old !== workspaceId) {
+    try {
+      ctx.herdr.closeWorkspace(old);
+    } catch (error) {
+      ctx.log(`${taskKey(task)}: herdr could not close the old waiting workspace: ${error.message}`);
+    }
+  }
+  ctx.save();
+  ctx.log(`${taskKey(task)}: opened a worktree for a WAITING Task recorded without one`);
+}
+
 // ---- taking the reviewed heads -------------------------------------------------------------------------------------------------------------
 
 /**
@@ -168,6 +189,14 @@ export function startTasks(ctx) {
       const ref = taskRef(handoff, def);
       const key = taskKey(ref);
       const existing = ctx.state.tasks[key];
+      if (existing && !existing.path && !existing.openedAt) {
+        try {
+          migrateLegacyWaiting(ctx, existing, handoff);
+        } catch (error) {
+          ctx.log(`could not open a worktree for ${key}: ${error.message}`);
+          continue;
+        }
+      }
       if (existing && existing.phase !== 'waiting') continue;
       const dependencies = dependencyRecords(ctx, handoff.slug, def);
       const pending = dependencyIds(ctx, handoff.slug, def).filter((id, i) => !hasPassedReview(dependencies[i]));
