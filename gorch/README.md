@@ -2,15 +2,34 @@
 
 Turns a Shaped Spec into reviewed task PRs. Spec: `docs/specs/ginflow-light-orchestrator.md`. Zero runtime dependencies; Node 20+.
 
-Run: `herdr plugin link gorch`, then open the `poller` pane (long-lived), or schedule `herdr plugin action invoke gorch.poll` from a systemd timer or launchd job. Test: `node --test` from the repository root.
+## Prerequisites
 
-Rejected specs: a shaped commit hands off once, and a rejection (malformed Task Graph, missing or unusable `slug`, shaped on the default branch) is recorded for that commit. Herdr shows the reason in a `{spec} [REJECTED]` workspace and a notification. Keeping `status: shaped` and fixing the file does not hand it off again: commit `status: draft`, then commit `status: shaped` again (the draft commit makes the later shaped commit a new handoff).
+- Node 20+ (no npm dependencies).
+- Herdr 0.8.0 or later, running (`herdr status server` says running).
+- `cao-server` reachable (default `http://localhost:9889`), with the agent profiles named in `.ginflow/workflow.yaml` installed.
+- Plannotator Inbox turned on (`plannotator inbox`; on a VPS, reach it through `GINFLOW_INBOX_COMMAND`).
+- `gh` installed, and a GitHub bot with write access: a token (`GINFLOW_GITHUB_TOKEN`) or a GitHub App (`GINFLOW_GITHUB_APP_ID` and `GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH`).
+- The target repository contains `.ginflow/` (`workflow.yaml`, prompts, templates).
+
+## Usage
+
+1. Configure: `GINFLOW_REPO`, `GINFLOW_GITHUB_TOKEN`, and `GINFLOW_CAO_URL` / `GINFLOW_INBOX_COMMAND` if not the defaults (or the same keys in `$HERDR_PLUGIN_CONFIG_DIR/config.json`).
+2. Check: the doctor, `node gorch/bin/integration-check.js --prereqs-only` (also needs `GINFLOW_SANDBOX_REPO`); see [USAGE.md → Doctor](USAGE.md#doctor).
+3. Link and start polling: `herdr plugin link gorch`, then `herdr plugin pane open --plugin gorch --entrypoint poller` (or schedule `herdr plugin action invoke gorch.poll` from launchd / systemd).
+4. On a branch other than `main`, write `docs/shaped/{slug}.md` from `.ginflow/templates/shaped.md` and commit it with `status: shaped`.
+5. Watch each Task's Herdr workspace; answer `NEED_DECISION` in the Inbox; merge `READY_TO_MERGE` PRs on GitHub, then the Parent PR.
+
+Full operator guide: [USAGE.md](USAGE.md). Test: `node --test` from the repository root.
+
+## Behaviour notes
+
+Rejected specs: a shaped commit hands off once, and a rejection (malformed Task Graph, missing or unusable `slug`, shaped on the default branch) is recorded for that commit. Herdr shows the reason in a `{spec} · rejected` workspace (fixed label, status pane with the reason and the remedy) and a notification. Keeping `status: shaped` and fixing the file does not hand it off again: commit `status: draft`, then commit `status: shaped` again (the draft commit makes the later shaped commit a new handoff).
 
 Keybindings: the manifest declares the `poller` pane and the `poll`, `attach`, `block` and `rerun` actions. It declares no keybindings: nothing in this repository or the installed `herdr` documents a manifest keybinding table, and the only keybinding form seen is the operator's own `[[keys.command]]` entry in Herdr's `config.toml` (`type = "plugin_action"`). The examples in `herdr-plugin.toml` therefore stay comments for the operator to copy; a guessed manifest schema could break loading the plugin.
 
 Patches in Inbox messages are `{base}...HEAD` whenever the Task has a base, capped at 200 000 characters (`cappedDiff`); a cut patch ends with a line saying it was truncated and which `git diff` to run for the rest.
 
-Configuration (environment, or `$HERDR_PLUGIN_CONFIG_DIR/config.json`): `GINFLOW_REPO`, `GINFLOW_CAO_URL`, `GINFLOW_INBOX_COMMAND`, `GINFLOW_GITHUB_TOKEN`, `GINFLOW_POLL_INTERVAL`, `GINFLOW_DEFAULT_BRANCH` (the Parent PR's base, default `main`). The token is passed only to `gh` and `git push`.
+Configuration (highest first: the untracked project file `<repo>/.ginflow/.env.local` with the same names as the variables, the environment, `$HERDR_PLUGIN_CONFIG_DIR/config.json`): `GINFLOW_REPO`, `GINFLOW_CAO_URL`, `GINFLOW_INBOX_COMMAND`, `GINFLOW_GITHUB_TOKEN` or `GINFLOW_GITHUB_APP_ID` + `GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH`, `GINFLOW_POLL_INTERVAL`, `GINFLOW_DEFAULT_BRANCH` (the Parent PR's base, default `main`). The token is passed only to `gh` and `git push`; with a GitHub App it is an installation token minted each Poll (`github-app.js`), and the key is read from its file only.
 
 ## Modules (`src/`)
 
@@ -21,9 +40,9 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | `handoff.js` | Handoff detector | shaped commits, Parent Branch, hand off once (`poll.js` rejects a spec shaped on the default branch) |
 | `task-graph.js` | Task Graph reader | frontmatter shape, branch-safe ids, graph rejections |
 | `spec.js` | Task Graph reader | `createSpecs(git, state)` (`ctx.specs`): `shaped(handoff)`, the Task Graph as shaped; `ofTask(task)`, the spec a Task is built and reviewed against (`specCommit`, else its base, else the shaped commit), its definition, criteria, protocol and spec revision; every Git read once per poll |
-| `task-lifecycle.js` | State provider, Task phases | a Task's identity, from a `{ slug, taskId }` ref (`taskRef`, `taskKey`, `taskBranch`, `taskWorktree`, `workspaceLabel`); one `PHASES` table (Herdr state, deciding, stacked, rerunnable per phase); its record and every change of phase (`begin`, `loopBack`, `publish`, `block`/`postBlock`, `decisionTaken`, `scribeRecorded`, `manualFixed`, `rerun`, `hold`, `startRefresh`/`refreshed`, `merged`, ...); the invariants: `ready_to_merge` comes off before anything is marked, every Blocked Run is a new Inbox message (`blockSeq`, the `attempt` in its idempotency key), a Human Decision restarts the review loop and goes through `refresh` while a dependency merge is pending; EXECUTING, REVIEWING, READY_TO_MERGE, WAITING, NEED_DECISION, RECONCILING (`reportTaskState`) |
+| `task-lifecycle.js` | State provider, Task phases | a Task's identity, from a `{ slug, taskId }` ref (`taskRef`, `taskKey`, `taskBranch`, `taskWorktree`); one `PHASES` table (Herdr state, deciding, stacked, rerunnable per phase); its record and every change of phase (`begin`, `loopBack`, `publish`, `block`/`postBlock`, `decisionTaken`, `scribeRecorded`, `manualFixed`, `rerun`, `hold`, `startRefresh`/`refreshed`, `merged`, ...); the invariants: `ready_to_merge` comes off before anything is marked, every Blocked Run is a new Inbox message (`blockSeq`, the `attempt` in its idempotency key), a Human Decision restarts the review loop and goes through `refresh` while a dependency merge is pending; EXECUTING, REVIEWING, READY_TO_MERGE, WAITING, NEED_DECISION, RECONCILING (`reportTaskState`) |
 | `stacker.js` | Stacker | `startTasks`: a Task with no dependencies at the shaped commit, with dependencies WAITING until all have passed review, then on their reviewed heads; `followDependencies`: hold a Task stacked on work that is not reviewed, then take the re-reviewed heads (new base, Review Gate again); `takePublishedBranch`: before a published Task is reviewed again, merge origin's copy of its branch (a stacked PR a human merged into it) so the push stays a fast-forward, a conflict is a Blocked Run; `pullRequestTarget` (dependency branch, or Parent Branch with `Merge after:`). Taking the heads is one operation: the commit holding every head (`merge-tree`), then a fast-forward or a `--no-ff` merge; a conflict is aborted and becomes a Blocked Run |
-| `merge.js`, `cleanup.js` | Merge watcher | a merged task PR (recording `mergeCommit` and `mergedHead`) retargets stacked PRs, removes its worktree, closes its workspace, resolves its Inbox thread |
+| `merge.js`, `cleanup.js` | Merge watcher | a merged task PR (recording `mergeCommit` and `mergedHead`) retargets stacked PRs, removes its worktree, closes its workspace, resolves its Inbox thread; `cleanup.js` also owns the agent tab lifecycle: `task.tabs` keeps the latest tab per role (Herdr tab id), `closeRoleTab` runs before the role's next step, `closeAgentTabs` on re-run, and a tab that fails to close is logged, never fatal |
 | `cao.js` | CAO launcher | `advanceStep`: submit, poll by job id, retry; runs the Scribe through it; `describeStep` log line |
 | `prompts.js` | CAO launcher (requests) | the Implementer's, Reviewer's (diff from the Task's base, Parent Branch drift) and Scribe's CAO requests |
 | `verdict.js` | Verdict handler | verdict block, `pass` publishes; `decide`: publish, loop back (`max_review_loops`, then `loops_exhausted`), Blocked Run |
@@ -31,10 +50,12 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | `blocked-run.js` | Blocked Run | what a Blocked Run asks (`BLOCKED_KINDS`, summary per kind, patch `{base}...HEAD` unless `patch: false` (`scribe_failed`) or the Task has no base) and `sendBlockedRun`; `dependencyConflictBlock` and `blockWithoutPatch` |
 | `decisions.js` | Inbox bridge (reading) | reads the thread from `task.blocked.cursor` (`after`, plus the Blocked Run message by `message_id`); a Blocked Run answered in the Inbox is applied once: Scribe (`reconciling`, commit checked, `scribe_failed` after 3 rejected commits), fix manually (`manual`), abandon (`abandoning` → `abandoned`); each Task directly stacked on an abandoned Task becomes a `dependency_abandoned` Blocked Run (`blockDependents` in `stacker.js`) with the choices Abandon, Drop dependency (`task.droppedDeps`; restack on the remaining dependencies or the Parent Branch) and Follow-up (Scribe drafts the Follow-up Spec, then the Task is abandoned, branch kept) |
 | `attach.js` | Manual overrides | the `attach` action opens a terminal tab in the focused Task's worktree |
+| `status.js` | the status pane: the first tab of every Task Workspace runs it (`status.js slug/task_id --watch`), read-only, redrawn every few seconds from the state file and Git |
 | `change.js` | Manual overrides | the `block` and `rerun` actions (`bin/block.js`, `bin/rerun.js`) append a request that the next poll applies (`change_requested` Blocked Run, or a re-run) |
 | `publisher.js` | Publisher | push, task PR (`{ url, number }`), `ready_to_merge`; `syncParentBranch`, `findParentPR`, `openParentPR` (draft), `markParentPRReady`; `removeReadyLabel` |
-| `parent-pr.js` | Publisher (Parent PR) | `syncParentPr` opens one draft Parent PR into `GINFLOW_DEFAULT_BRANCH` (default `main`) once every Task that was not abandoned has passed review (open or merged PR), then marks it ready once origin's Parent Branch contains every such Task's `reviewedCommit`, or the `mergeCommit` of its PR merged at that head (squash, rebase); `PARENT_PR_DRAFT` / `PARENT_PR_READY` in a Herdr workspace of its own per spec (`{slug} [PARENT_PR_DRAFT]`) |
-| `herdr.js` | Herdr adapter | worktree workspace, `showState` (status token and label together), notification |
+| `parent-pr.js` | Publisher (Parent PR) | `syncParentPr` opens one draft Parent PR into `GINFLOW_DEFAULT_BRANCH` (default `main`) once every Task that was not abandoned has passed review (open or merged PR), then marks it ready once origin's Parent Branch contains every such Task's `reviewedCommit`, or the `mergeCommit` of its PR merged at that head (squash, rebase); `PARENT_PR_DRAFT` / `PARENT_PR_READY` as the state token of a Herdr workspace of its own per spec (label `{slug} · Parent PR`, status pane with the PR link and the Tasks) |
+| `herdr.js` | Herdr adapter | worktree workspace, `reportTokens` (several workspace tokens at once), notification |
+| `github-app.js` | GitHub App bot | `appJwt` (signs with the private key), `installationToken` (cached, scoped to one repository), `withInstallationToken` (config with `githubToken` set, per Poll) |
 | `git.js` | Git adapter | `run`, `try`, `lines`, `isAncestor`, `cappedDiff` (the 200 000-character cap for prompts and Inbox patches), `show`, `patchIds`, `mergeTree` (conflicts as data), `commitTree` (same inputs, same commit), `push`/`fetch` with the bot's credentials |
 | `state.js` | State | JSON state file, poll lock |
 
@@ -57,4 +78,4 @@ Block and re-run: a request is a line in `requests.jsonl` in the state dir; a Ta
 
 ## Integration check (by hand, never CI)
 
-`node gorch/bin/integration-check.js --help`. It drives one throwaway one-Task spec through the real `cao-server`, a local Plannotator Inbox, Herdr and a sandbox GitHub repository (`GINFLOW_SANDBOX_REPO`, bot token in `GINFLOW_GITHUB_TOKEN`), prints one PASS/FAIL line per check, saves the real tools' responses (`DIFF` lines say which differ from the unit-test mocks in `testkit/`), and cleans up unless `--keep`. `--prereqs-only` checks prerequisites and stops. It never attempts a merge. Its pure parts (`src/integration-check.js`) are unit-tested; the script itself costs model credits and is never run by `node --test`.
+`node gorch/bin/integration-check.js --help`. It drives one throwaway four-Task diamond spec (`a`; `b` and `c` stacked on `a`; `d` on `b` and `c`) through the real `cao-server`, a local Plannotator Inbox, Herdr and a sandbox GitHub repository (`GINFLOW_SANDBOX_REPO`, bot token in `GINFLOW_GITHUB_TOKEN`). It pushes every Task branch to the sandbox, checks each task PR's target (`b`, `c` into `a`'s branch; `a`, `d` into the Parent Branch), the stacked bases, and the draft Parent PR. It prints one PASS/FAIL line per check, saves the real tools' responses (`DIFF` lines say which differ from the unit-test mocks in `testkit/`), and cleans up unless `--keep`. `--prereqs-only` checks prerequisites and stops. It never attempts a merge. Its pure parts (`src/integration-check.js`) are unit-tested; the script itself costs model credits and is never run by `node --test`.

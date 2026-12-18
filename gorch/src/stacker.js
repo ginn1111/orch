@@ -1,8 +1,10 @@
 // Stacker: a Task stacked on its dependencies' reviewed work. It starts each Task that can start (its branch and worktree, opened as a Herdr
 // workspace), keeps a started Task on its dependencies' latest reviewed heads, and picks the branch its PR targets.
 //
-//   Start     a Task with no dependencies starts at the shaped commit; one with dependencies waits (WAITING) until every one has passed review,
-//             then its branch takes every dependency's reviewed head: the first head, with the others merged in (`--no-ff`, in graph order).
+//   Start     a Task with no dependencies starts at the shaped commit; one with dependencies waits (WAITING, in its own worktree workspace at
+//             the shaped commit) until every one has passed review, then its worktree is reset to the first head (unless a human committed or edited there: a
+//             Blocked Run, `human_commit_waiting`), and its branch takes every dependency's reviewed head: the first head,
+//             with the others merged in (`--no-ff`, in graph order).
 //   Follow    a Task stacked on work that is not reviewed (blocked, being fixed, re-reviewed, abandoned, or itself held) is held; once every
 //             dependency is reviewed again, their reviewed heads are merged into its branch (a merge, never a rebase: the pushed branch only
 //             moves forward), that commit becomes its base, and its Review Gate runs again.
@@ -13,7 +15,6 @@
 // so `{base}...HEAD` shows only the Task's own changes. Every step is safe to repeat after a crash.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { closeWorkspace } from './cleanup.js';
 import {
   addWaiting,
   begin,
@@ -30,7 +31,6 @@ import {
   taskKey,
   taskRef,
   taskWorktree,
-  workspaceLabel,
 } from './task-lifecycle.js';
 
 // ---- dependencies --------------------------------------------------------------------------------------------------------------------------
@@ -69,7 +69,7 @@ function ensureTaskWorktree(ctx, ref, base) {
   const { git, herdr, log, config } = ctx;
   const branch = taskBranch(ref);
   const path = taskWorktree(config, ref);
-  const label = workspaceLabel(ref, 'EXECUTING');
+  const label = taskKey(ref);
   ignoreWorktreesDir(git);
   try {
     const workspaceId = existsSync(path) ? herdr.openWorktree({ path, label }) : herdr.createWorktree({ branch, base, path, label });
@@ -84,23 +84,25 @@ function ensureTaskWorktree(ctx, ref, base) {
   }
 }
 
-/** A Herdr workspace without a worktree for a Task that cannot start yet, so its WAITING state is visible; null when Herdr refuses. */
-function openWaitingWorkspace(ctx, ref) {
-  try {
-    return ctx.herdr.createWorkspace({ label: workspaceLabel(ref, 'WAITING') });
-  } catch (error) {
-    ctx.log(`herdr could not open a waiting workspace for ${taskKey(ref)}: ${error.message}`);
-    return null;
+/**
+ * A Task recorded before WAITING Tasks had a worktree (no `path`, no `openedAt`) and never started: open its worktree workspace at the shaped
+ * commit now and fill those fields, so it starts, resets, and is decided on like any other WAITING Task. Its old bare workspace is closed.
+ */
+function migrateLegacyWaiting(ctx, task, handoff) {
+  const { workspaceId, path, branch } = ensureTaskWorktree(ctx, task, handoff.commit);
+  const old = task.workspaceId;
+  Object.assign(task, { workspaceId, path, branch, openedAt: handoff.commit });
+  delete task.reportedTokens; // the new workspace shows nothing yet
+  delete task.statusPane;
+  if (old && old !== workspaceId) {
+    try {
+      ctx.herdr.closeWorkspace(old);
+    } catch (error) {
+      ctx.log(`${taskKey(task)}: herdr could not close the old waiting workspace: ${error.message}`);
+    }
   }
-}
-
-/** Close the waiting workspace once the Task gets its worktree workspace. */
-function closeWaitingWorkspace(ctx, task) {
-  try {
-    closeWorkspace(ctx, task);
-  } catch (error) {
-    ctx.log(`herdr could not close the waiting workspace of ${taskKey(task)}: ${error.message}`);
-  }
+  ctx.save();
+  ctx.log(`${taskKey(task)}: opened a worktree for a WAITING Task recorded without one`);
 }
 
 // ---- taking the reviewed heads -------------------------------------------------------------------------------------------------------------
@@ -162,6 +164,15 @@ function takeReviewedHeads(ctx, { path, branch, dependencies }) {
   return { base: target };
 }
 
+// A crash may leave the branch already at start. Check the actual checkout even then.
+function resetToFirstHead(ctx, waiting, start) {
+  if (!ctx.git.cleanTaskWorktree(waiting)) return false;
+  const head = ctx.git.revParse(waiting.branch);
+  if (head === start) return true;
+  if (head !== waiting.openedAt) return false;
+  return ctx.git.try('-C', waiting.path, 'reset', '--keep', start) !== null;
+}
+
 const headsOf = (dependencies) => dependencies.map((d) => ({ branch: d.branch, head: d.reviewedCommit }));
 
 // ---- the stacker's interface ---------------------------------------------------------------------------------------------------------------
@@ -174,21 +185,33 @@ export function startTasks(ctx) {
       const ref = taskRef(handoff, def);
       const key = taskKey(ref);
       const existing = ctx.state.tasks[key];
+      if (existing && !existing.path && !existing.openedAt) {
+        try {
+          migrateLegacyWaiting(ctx, existing, handoff);
+        } catch (error) {
+          ctx.log(`could not open a worktree for ${key}: ${error.message}`);
+          continue;
+        }
+      }
       if (existing && existing.phase !== 'waiting') continue;
       const dependencies = dependencyRecords(ctx, handoff.slug, def);
       const pending = dependencyIds(ctx, handoff.slug, def).filter((id, i) => !hasPassedReview(dependencies[i]));
-      if (pending.length > 0) {
-        if (!existing) addWaiting(ctx, { handoff, def, workspaceId: openWaitingWorkspace(ctx, ref) }, pending);
-        continue;
-      }
       const start = dependencies.length === 0 ? handoff.commit : dependencies[0].reviewedCommit;
       try {
-        if (existing) closeWaitingWorkspace(ctx, existing);
-        const { workspaceId, path, branch } = ensureTaskWorktree(ctx, ref, start);
+        if (pending.length > 0) {
+          if (!existing) addWaiting(ctx, { handoff, def }, ensureTaskWorktree(ctx, ref, handoff.commit), handoff.commit, pending);
+          continue;
+        }
+        const { workspaceId, path, branch } = existing ?? ensureTaskWorktree(ctx, ref, start);
+        const depHeads = reviewedHeads(dependencies);
+        if (existing && !resetToFirstHead(ctx, existing, start)) {
+          begin(ctx, { handoff, def }, { base: existing.openedAt, branch, path, workspaceId, depHeads, humanCommit: true });
+          continue;
+        }
         const taken = dependencies.length > 1 ? takeReviewedHeads(ctx, { path, branch, dependencies: headsOf(dependencies) }) : { base: start };
-        begin(ctx, { handoff, def }, { base: taken.base, branch, path, workspaceId, depHeads: reviewedHeads(dependencies), conflict: taken.conflict, commit: start });
+        begin(ctx, { handoff, def }, { base: taken.base, branch, path, workspaceId, depHeads, conflict: taken.conflict, commit: start });
       } catch (error) {
-        ctx.log(`could not start ${key}: ${error.message}`);
+        ctx.log(`could not ${pending.length > 0 ? 'open a workspace for' : 'start'} ${key}: ${error.message}`);
       }
     }
   }
@@ -212,16 +235,6 @@ export function blockDependents(ctx) {
       ctx.log(`could not block ${taskKey(task)} on its abandoned dependency: ${error.message}; will retry on the next poll`);
     }
   }
-}
-
-/**
- * A Task being abandoned by a Follow-up decision has no worktree yet when it never started: give it one on the Parent Branch's shaped
- * commit, where the Scribe drafts the Follow-up Spec. Returns what the Task record takes.
- */
-export function openFollowUpWorktree(ctx, task) {
-  const handoff = ctx.state.handoffs[task.handoffKey];
-  closeWaitingWorkspace(ctx, task);
-  return ensureTaskWorktree(ctx, task, handoff.commit);
 }
 
 /**

@@ -49,7 +49,7 @@ export async function createWorld() {
   execFileSync('git', ['init', '--bare', '-q', '-b', 'main', dirs.origin], { env: gitEnv });
   execFileSync('git', ['init', '-q', '-b', 'main', dirs.repo], { env: gitEnv });
   git('remote', 'add', 'origin', dirs.origin);
-  cpSync(join(repoRoot, '.ginflow'), join(dirs.repo, '.ginflow'), { recursive: true });
+  cpSync(join(repoRoot, '.ginflow'), join(dirs.repo, '.ginflow'), { recursive: true, filter: (src) => !src.endsWith('.env.local') });
   writeFileSync(join(dirs.repo, 'README.md'), '# target repo\n');
   git('add', '-A');
   git('commit', '-q', '-m', 'initial');
@@ -60,7 +60,7 @@ export async function createWorld() {
     writeFileSync(path, `#!/bin/sh\nexec node ${join(here, 'fakes', `${tool}.js`)} "$@"\n`);
     chmodSync(path, 0o755);
   }
-  const cao = await startFakeCao();
+  const cao = await startFakeCao(dirs.fake);
 
   const readFake = (name, fallback) => {
     try {
@@ -184,7 +184,25 @@ export async function createWorld() {
     inboxMessages: () => readFake('inbox.json', { messages: [] }).messages,
     ghCalls: () => world.calls('gh').map((c) => c.argv),
     /** Terminals (Herdr tabs) opened in a worktree: `{ workspace_id, cwd, label }`. */
-    tabs: () => readFake('herdr.json', { tabs: [] }).tabs ?? [],
+    tabs: () => (readFake('herdr.json', { tabs: [] }).tabs ?? []).filter((t) => t.cwd && !t.root),
+    /** Agent tabs CAO opened for steps: `{ tab_id, workspace_id, label }`. */
+    stepTabs: () => (readFake('herdr.json', { tabs: [] }).tabs ?? []).filter((t) => !t.cwd),
+    /** Tabs of the workspace labelled `label`, in order. */
+    tabsOf(label) {
+      const herdr = readFake('herdr.json', { tabs: [], workspaces: {} });
+      const [id] = Object.entries(herdr.workspaces).find(([, ws]) => ws.label === label) ?? [];
+      return (herdr.tabs ?? []).filter((t) => t.workspace_id === id);
+    },
+    /** The plugin's state file, as parsed. */
+    stateFile: () => JSON.parse(readFileSync(join(dirs.state, 'ginflow-state.json'), 'utf8')),
+    /** A Task Workspace's first tab, the status pane: `{ label, text }`. `text` is what its command shows now (run once, without the watch loop). */
+    statusPane(workspaceLabel) {
+      const herdr = readFake('herdr.json', { tabs: [], workspaces: {} });
+      const [id] = Object.entries(herdr.workspaces).find(([, ws]) => ws.label === workspaceLabel) ?? [];
+      const tab = (herdr.tabs ?? []).find((t) => t.workspace_id === id && t.root);
+      if (!tab?.command) return undefined;
+      return { label: tab.label, text: execFileSync('sh', ['-c', tab.command.replace(/ --watch$/, '')], { encoding: 'utf8', env: { ...process.env, ...gitEnv } }) };
+    },
     /** Threads the plugin resolved in the Inbox. */
     resolvedThreads: () => readFake('inbox.json', { resolved: [] }).resolved ?? [],
     /**
@@ -211,20 +229,33 @@ export async function createWorld() {
   return world;
 }
 
-/** An agent run that behaves like an Implementer: commits a file in the Task's worktree, then replies. */
-export const implementer = (file = 'src/refresh.js') => (request) => {
+/** What every player replies: CAO 2.5.5 cannot read omp 19.2's replies, and gorch must never depend on `last_message`. */
+export const NO_RESPONSE = { state: 'completed', last_message: '[NO RESPONSE: the agent produced no readable reply]' };
+
+/** The step directory a prompt names on its first line (`GINFLOW_STEP_DIR: <abs path>`), as a real agent reads it. */
+export const stepDirOf = (request) => request.prompt.split('\n', 1)[0].match(/^GINFLOW_STEP_DIR: (.+)$/)[1];
+
+/** Write the step's `result.json`, as every role does; `skipResult: true` plays a worker that forgets it. */
+export const reportResult = (request, { status = 'done', summary = 'Done.', skipResult = false } = {}) => {
+  if (!skipResult) writeFileSync(join(stepDirOf(request), 'result.json'), JSON.stringify({ status, summary }));
+  return NO_RESPONSE;
+};
+
+/** An agent run that behaves like an Implementer: commits a file in the Task's worktree, then writes result.json (the reply is useless). */
+export const implementer = (file = 'src/refresh.js', result = {}) => (request) => {
   const dir = request.working_directory;
   mkdirSync(join(dir, dirname(file)), { recursive: true });
   writeFileSync(join(dir, file), 'export const refresh = () => {};\n');
   execFileSync('git', ['-C', dir, 'add', '-A']);
   execFileSync('git', ['-C', dir, '-c', 'user.name=Impl', '-c', 'user.email=i@example.com', 'commit', '-q', '-m', 'Implement task']);
-  return { state: 'completed', last_message: 'Implemented.' };
+  return reportResult(request, result);
 };
 
-/** An agent run that behaves like a Reviewer: judges the worktree's HEAD and the spec revision it was given, and replies with a verdict block. */
-export const reviewer = (verdict = 'pass', overrides = {}) => (request) => {
+/** An agent run that behaves like a Reviewer: judges the worktree's HEAD and the spec revision in its prompt, writes the verdict and result.json. */
+export const reviewer = (verdict = 'pass', overrides = {}, result = {}) => (request) => {
   const commit = execFileSync('git', ['-C', request.working_directory, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  const specRevision = request.prompt.match(/"spec_revision": "([0-9a-f]+)"/)[1];
+  const specRevision = request.fullPrompt.match(/"spec_revision": "([0-9a-f]+)"/)[1];
   const block = { verdict, commit, spec_revision: specRevision, defects: [], decision_boundaries: [], ...overrides };
-  return { state: 'completed', last_message: `Looks fine.\n<<<GINFLOW_VERDICT\n${JSON.stringify(block)}\nGINFLOW_VERDICT>>>` };
+  writeFileSync(join(stepDirOf(request), 'verdict'), `Looks fine.\n<<<GINFLOW_VERDICT\n${JSON.stringify(block)}\nGINFLOW_VERDICT>>>`);
+  return reportResult(request, result);
 };

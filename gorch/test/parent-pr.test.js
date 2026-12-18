@@ -47,7 +47,7 @@ describe('opening the Parent PR', () => {
     assert.equal(w.parentWorkspace(), undefined);
 
     const job = w.cao.requests.at(-1);
-    w.cao.finish(job.job_id, reviewer('pass')({ working_directory: job.working_directory, prompt: job.prompt }));
+    w.cao.finish(job.job_id, reviewer('pass')(job));
     await w.poll();
 
     const [parent] = w.parentPrs();
@@ -108,7 +108,13 @@ describe('opening the Parent PR', () => {
     await w.poll();
 
     assert.equal(w.parentWorkspace().tokens.state, 'PARENT_PR_DRAFT');
-    assert.match(w.parentWorkspace().label, /auth-refresh \[PARENT_PR_DRAFT\]/);
+    assert.equal(w.parentWorkspace().label, 'auth-refresh · Parent PR');
+    assert.equal(w.parentWorkspace().tokens.pr, w.parentPrs()[0].url);
+    const pane = w.statusPane('auth-refresh · Parent PR');
+    assert.equal(pane.label, 'status');
+    assert.match(pane.text, /PARENT_PR_DRAFT/);
+    assert.match(pane.text, new RegExp(w.parentPrs()[0].url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(pane.text, /\[ \] auth-refresh\/api\s+READY_TO_MERGE\s+\S+/);
     assert.equal(w.workspaces().length, 1);
     assert.equal(w.workspaces()[0].tokens.state, 'READY_TO_MERGE');
   });
@@ -133,7 +139,9 @@ describe('marking the Parent PR ready', () => {
 
     assert.equal(w.parentPrs()[0].draft, false);
     assert.equal(w.parentWorkspace().tokens.state, 'PARENT_PR_READY');
-    assert.match(w.parentWorkspace().label, /auth-refresh \[PARENT_PR_READY\]/);
+    assert.equal(w.parentWorkspace().label, 'auth-refresh · Parent PR');
+    assert.match(w.statusPane('auth-refresh · Parent PR').text, /PARENT_PR_READY/);
+    assert.match(w.statusPane('auth-refresh · Parent PR').text, /\[x\] auth-refresh\/api\s+MERGED/);
   });
 
   it('marks it ready once, however many polls follow, and opens no second Parent PR', async () => {

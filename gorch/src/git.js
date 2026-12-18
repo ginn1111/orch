@@ -25,6 +25,10 @@ export function createGit(repo, env, pushEnv = env) {
     repo,
     /** Run git in the repository; trimmed stdout, throws CommandError on failure. */
     run: exec,
+    cleanTaskWorktree({ path, branch }) {
+      return exec('-C', path, 'branch', '--show-current') === branch &&
+        exec('-C', path, 'status', '--porcelain', '--untracked-files=normal') === '';
+    },
     try(...args) {
       try {
         return exec(...args);

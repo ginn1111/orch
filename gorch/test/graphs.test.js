@@ -48,8 +48,11 @@ describe('malformed Task Graph', () => {
       assert.match(note.body, reason);
       const [workspace] = w.workspaces();
       assert.equal(workspace.tokens.state, 'REJECTED');
-      assert.match(workspace.label, /REJECTED/);
-      assert.match(workspace.label, reason);
+      assert.equal(workspace.label, 'auth-refresh · rejected');
+      const pane = w.statusPane('auth-refresh · rejected');
+      assert.equal(pane.label, 'status');
+      assert.match(pane.text, reason);
+      assert.match(pane.text, /status: draft.*status: shaped/);
     });
   }
 

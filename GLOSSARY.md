@@ -66,3 +66,15 @@ _Avoid_: Reviewer, maintainer, collaborator
 **Human Decision**:
 An explicit answer by a Decision Maker to an open question of a Blocked Run.
 _Avoid_: PR comment, reviewer feedback, chat reply
+
+**Poll**:
+One pass in which the orchestrator observes every Task and moves each one as far forward as it can. Work that can't happen now waits for the next Poll; a Poll never repeats work an earlier one finished.
+_Avoid_: Tick, cycle, sync, run
+
+**Bot Identity**:
+The non-human GitHub identity that publishes a Task's reviewed work: it pushes branches, opens pull requests, and marks them ready to merge. It is never a Decision Maker's own account, so the Decision Maker can still approve what it publishes.
+_Avoid_: Bot account, publisher
+
+**Task Workspace**:
+The Herdr workspace that shows one Task: its status and the agents working on it. Its name never changes; the Task's state is shown beside it, never in it.
+_Avoid_: Task tab, CAO session, worktree

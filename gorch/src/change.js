@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { focusedTask } from './attach.js';
 import { BLOCKED_KINDS } from './blocked-run.js';
 import { CHOICES } from './inbox.js';
+import { closeAgentTabs } from './cleanup.js';
 import { loadState } from './state.js';
 import { block, isBlockable, isRerunnable, rerun, taskKey } from './task-lifecycle.js';
 
@@ -51,7 +52,13 @@ function blockPublished(ctx, task) {
   );
 }
 
-const APPLY = { block: blockPublished, rerun };
+/** Re-run: the old agent tabs close, so the new attempt never mixes with the old conversation. */
+function rerunFresh(ctx, task) {
+  closeAgentTabs(ctx, task);
+  rerun(ctx, task);
+}
+
+const APPLY = { block: blockPublished, rerun: rerunFresh };
 const readLines = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 
 /** Apply the requests made since the last poll. One that fails (GitHub unreachable) is put back and retried; one that no longer applies is dropped. */

@@ -18,7 +18,7 @@ describe('Parent Branch drift', () => {
     w.commit('shape/auth-refresh', 'hotfix.md', 'x\n', 'Hotfix straight on the parent');
     let seen;
     w.cao.queue(implementer(), (req) => {
-      seen = req.prompt;
+      seen = req.fullPrompt;
       return reviewer('pass')(req); // the Reviewer echoes nothing back: the PR body must still list the drift
     });
 
@@ -42,7 +42,7 @@ describe('Parent Branch drift', () => {
     w.commit('shape/auth-refresh', 'real.md', 'z\n', 'Direct commit');
     let seen;
     w.cao.queue(implementer(), (req) => {
-      seen = req.prompt;
+      seen = req.fullPrompt;
       return reviewer('pass')(req);
     });
 
@@ -64,10 +64,10 @@ describe('Parent Branch drift', () => {
     w.git('-c', 'user.name=GitHub', '-c', 'user.email=noreply@github.com', 'cherry-pick', 'feat/auth-refresh/other'); // a rebase merge: same change, new commit
     w.commit('shape/auth-refresh', 'real.md', 'z\n', 'Direct commit');
     const job = w.cao.requests.at(-1);
-    w.cao.finish(job.job_id, implementer()({ working_directory: job.working_directory }));
+    w.cao.finish(job.job_id, implementer()(job));
     let seen;
     w.cao.queue((req) => {
-      seen = req.prompt;
+      seen = req.fullPrompt;
       return reviewer('pass')(req);
     });
 

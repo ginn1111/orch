@@ -70,17 +70,23 @@ async function api(fetchImpl, { apiUrl }, jwt, method, path, body) {
   return JSON.parse(text);
 }
 
-/** An installation token for `owner/repo`, scoped to that repository. Cached in memory until close to expiry: a looping watcher exchanges the key about once an hour. */
-export async function installationToken(app, { owner, repo }, { fetch: fetchImpl = fetch, now = Date.now } = {}) {
+/**
+ * An installation token for `owner/repo`, scoped to that repository, with the permissions GitHub granted it: `{ token, permissions }`, e.g.
+ * `permissions.contents === 'write'`. Cached in memory until close to expiry: a looping watcher exchanges the key about once an hour.
+ */
+export async function installationAccess(app, { owner, repo }, { fetch: fetchImpl = fetch, now = Date.now } = {}) {
   const key = `${app.apiUrl}|${app.id}|${app.privateKeyPath}|${owner}/${repo}`;
   const cached = cache.get(key);
-  if (cached && cached.expiresAt - now() > REFRESH_BEFORE_MS) return cached.token;
+  if (cached && cached.expiresAt - now() > REFRESH_BEFORE_MS) return cached;
   const jwt = appJwt(app, now());
   const installation = await api(fetchImpl, app, jwt, 'GET', `/repos/${owner}/${repo}/installation`);
   const minted = await api(fetchImpl, app, jwt, 'POST', `/app/installations/${installation.id}/access_tokens`, { repositories: [repo] });
-  cache.set(key, { token: minted.token, expiresAt: Date.parse(minted.expires_at) });
-  return minted.token;
+  const access = { token: minted.token, permissions: minted.permissions ?? {}, expiresAt: Date.parse(minted.expires_at) };
+  cache.set(key, access);
+  return access;
 }
+
+export const installationToken = async (app, repoRef, deps) => (await installationAccess(app, repoRef, deps)).token;
 
 /** `config` with `githubToken` set to an installation token for the repository's `origin`, when the config names a GitHub App; otherwise `config` itself. */
 export async function withInstallationToken(config, deps) {

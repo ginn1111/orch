@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CHOICES } from '../src/inbox.js';
-import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
+import { createWorld, implementer, reportResult, reviewer, specText } from '../testkit/world.js';
 
 let w;
 beforeEach(async () => {
@@ -22,7 +22,7 @@ const FOLLOWUP = 'docs/shaped/auth-refresh-followup-1.md';
 const branch = (id) => `feat/auth-refresh/${id}`;
 const task = (id, dependsOn, acceptance = []) => ({ id, title: `Task ${id}`, ...(dependsOn ? { dependsOn } : {}), acceptance });
 const spec = (...tasks) => specText({ tasks });
-const state = (id) => w.workspaces().find((ws) => ws.label.startsWith(`auth-refresh/${id} `))?.tokens.state;
+const state = (id) => w.workspaces().find((ws) => ws.label === `auth-refresh/${id}`)?.tokens.state;
 const asked = (id) => w.inboxMessages().filter((m) => m.thread === `ginflow/auth-refresh/${id}`);
 const escalate = () => reviewer('escalate', { decision_boundaries: [] }); // the Blocked Run with the standard choices
 
@@ -43,7 +43,7 @@ const scribe = (request) => {
   writeFileSync(join(dir, FOLLOWUP), `---\nslug: auth-refresh-followup-1\nstatus: draft\nfollowup_count: 0\ntasks:\n  - id: rotate\n    title: Rotate refresh tokens\n    acceptance: [AC-1]\n---\n\n# Spec: rotation\n\n## Acceptance criteria\n\n- **AC-1**: Refresh tokens rotate.\n`);
   execFileSync('git', ['-C', dir, 'add', '-A']);
   execFileSync('git', ['-C', dir, '-c', 'user.name=Scribe', '-c', 'user.email=s@example.com', 'commit', '-q', '-m', 'Record decision']);
-  return { state: 'completed', last_message: 'Recorded.' };
+  return reportResult(request);
 };
 
 describe('abandoning a Task', () => {
@@ -127,12 +127,15 @@ describe('resolution: follow-up', () => {
   it('has the Scribe draft a Follow-up Spec for a Task that never started, then abandons it', async () => {
     await abandonA(spec(task('a', null, ['AC-1']), task('b', ['a'], ['AC-2', 'AC-3'])));
     w.cao.queue(scribe);
+    const createdBefore = w.calls('herdr').filter((c) => c.argv[0] === 'workspace' && c.argv[1] === 'create').length;
 
     w.answer(asked('b')[0].id, [CHOICES.followUp]);
     await w.poll();
 
     assert.equal(w.cao.requests.at(-1).agent, 'ginflow-scribe');
-    assert.match(w.cao.requests.at(-1).prompt, /Follow-up decision/);
+    assert.equal(w.cao.requests.at(-1).session_name, 'auth-refresh/b'); // the Task's own WAITING workspace: no workspace is created for the Scribe
+    assert.equal(w.calls('herdr').filter((c) => c.argv[0] === 'workspace' && c.argv[1] === 'create').length, createdBefore);
+    assert.match(w.cao.requests.at(-1).fullPrompt, /Follow-up decision/);
     assert.match(w.git('show', `${branch('b')}:${FOLLOWUP}`), /status: draft/); // the draft stays on b's branch
     assert.match(w.git('show', `${branch('b')}:${SPEC}`), /Deferred/);
     assert.deepEqual(w.worktrees(), []);
