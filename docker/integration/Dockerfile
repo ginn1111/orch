@@ -49,4 +49,5 @@ RUN git config --system user.name "ginflow integration check" \
 ENV HOME=/root
 WORKDIR /work
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY inbox-relay.js /usr/local/lib/inbox-relay.js
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

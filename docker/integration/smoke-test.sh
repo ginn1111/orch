@@ -71,6 +71,25 @@ expect "unknown option rejected" 2 'unknown option --bogus' --bogus
 check "doctor sees every local tool" doctor_sees_local_tools
 check "second run starts clean" doctor_sees_local_tools
 check "/out is writable" in_container bash -c 'touch /out/.smoke-probe && rm /out/.smoke-probe'
+# ---- review fixes --------------------------------------------------------------------------------------------------
+# omp's login and settings live in its agent dir, which on some hosts is a symlink out of ~/.omp: it is mounted on its own.
+check "omp reads its agent dir" in_container bash -c 'test "$(omp config path)" = /root/.omp-agent && ls -A /root/.omp-agent | grep -q .'
+check "a missing omp agent dir stops the check" sh -c '
+  out=$(docker compose run --rm -T -e PI_CODING_AGENT_DIR=/nonexistent integration --prereqs-only 2>&1); status=$?
+  [ "$status" -eq 3 ] && printf "%s" "$out" | grep -q "omp agent dir" || { printf "exit %s; %s" "$status" "$out" | tail -n 3; exit 1; }'
+# The Inbox binds the container's 127.0.0.1 on a random port: it is relayed on 19400 and published on the host's 127.0.0.1.
+# As the host's browser asks for it (Plannotator refuses a Host it does not answer on).
+check "Inbox reachable from outside the container" in_container bash -c 'curl --noproxy "*" -fsS -o /dev/null -H "Host: 127.0.0.1:19400" "http://$(hostname -i):19400/"'
+check "Inbox relay published on the host's 127.0.0.1:19400" sh -c 'docker compose -f compose.yaml config --format json | node -e "
+  const ports = JSON.parse(require(\"fs\").readFileSync(0)).services.integration.ports ?? [];
+  process.exit(ports.some((p) => p.host_ip === \"127.0.0.1\" && p.published === \"19400\" && p.target === 19400) ? 0 : 1)"'
+# The bot's token goes to the check only: never into the environment of Herdr, CAO or the Inbox (the agents run under them).
+check "bot token kept from the tools" sh -c '
+  docker compose run --rm -T -e GINFLOW_GITHUB_TOKEN=smoke-secret-token -e GH_TOKEN=smoke-secret-token integration bash -c "
+    for pid in \$(pgrep -x \"herdr|cao-server|plannotator\"); do
+      if tr \"\\0\" \"\\n\" < /proc/\$pid/environ | grep -q smoke-secret-token; then echo \"pid \$pid (\$(tr \"\\0\" \" \" < /proc/\$pid/cmdline)) has it\"; exit 1; fi
+    done
+    pgrep -x herdr >/dev/null && pgrep -x cao-server >/dev/null && pgrep -x plannotator >/dev/null"'
 check "/out is .local/integration-check on the host" sh -c 'docker compose -f compose.yaml config | grep -B1 "target: /out" | grep -q "source: .*/\.local/integration-check$"'
 
 # ---- summary -----------------------------------------------------------------------------------------------------

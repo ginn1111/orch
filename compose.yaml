@@ -8,6 +8,12 @@ services:
     stdin_open: true
     tty: true
     working_dir: /work
+    environment:
+      # omp reads its login and settings here (the second mount below).
+      PI_CODING_AGENT_DIR: /root/.omp-agent
+    # The container's Inbox, relayed (docker/integration/inbox-relay.js). `docker compose run` publishes it only with --service-ports.
+    ports:
+      - "127.0.0.1:19400:19400"
     env_file:
       - path: docker/integration/integration.env
         required: false
@@ -21,6 +27,13 @@ services:
       - type: bind
         source: ${HOME}/.omp
         target: /root/.omp
+        bind:
+          create_host_path: false
+      # omp's login and settings, mounted on their own: ~/.omp/agent may be a symlink to a folder outside ~/.omp, which the mount above
+      # would carry over as a dangling link. Docker follows the symlink on the host side.
+      - type: bind
+        source: ${HOME}/.omp/agent
+        target: /root/.omp-agent
         bind:
           create_host_path: false
       # Your own GitHub login (never the bot's): `docker compose run --rm integration gh auth login` once.
