@@ -15,7 +15,16 @@ if (!first || (first in renderers && !second)) {
 const config = loadConfig();
 const show = () => (first in renderers ? renderers[first](config, second) : renderTask(config, first));
 if (watch) {
-  const draw = () => process.stdout.write(`\x1b[H\x1b[2J${show()}`);
+  // A transient failure (the state file read while a Poll writes it, Git busy) shows in the pane and the loop goes on.
+  const draw = () => {
+    let text;
+    try {
+      text = show();
+    } catch (error) {
+      text = `Could not read the Task's state: ${error.message}\nRetrying in ${REFRESH_SECONDS}s.\n`;
+    }
+    process.stdout.write(`\x1b[H\x1b[2J${text}`);
+  };
   draw();
   setInterval(draw, REFRESH_SECONDS * 1000);
 } else process.stdout.write(show());

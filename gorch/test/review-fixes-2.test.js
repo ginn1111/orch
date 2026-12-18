@@ -1,5 +1,6 @@
 // Code-review findings on the Task Workspace work, round 2. Mocked seam only; assertions on external results.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CHOICES } from '../src/inbox.js';
@@ -135,5 +136,24 @@ describe('step files', () => {
     await w.poll();
     assert.equal(w.stateFile().tasks['auth-refresh/api'].phase, 'abandoned');
     assert.deepEqual(stepDirs(), []);
+  });
+});
+
+describe('the status pane loop', () => {
+  it('prints a transient error in the pane and keeps running', async () => {
+    w.shape();
+    w.cao.queue({ state: 'running' });
+    await w.poll();
+    writeFileSync(`${w.dirs.state}/ginflow-state.json`, '{ half written'); // a read mid-write
+    const env = { ...process.env, HERDR_PLUGIN_STATE_DIR: w.dirs.state, GINFLOW_REPO: w.dirs.repo };
+    const child = spawn('node', [new URL('../bin/status.js', import.meta.url).pathname, 'auth-refresh/api', '--watch'], { env });
+    let out = '';
+    let exited = null;
+    child.stdout.on('data', (d) => (out += d));
+    child.on('close', (code) => (exited = code));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    child.kill();
+    assert.equal(exited, null, `the pane stopped: ${out}`);
+    assert.match(out, /JSON|Unexpected|position/);
   });
 });
