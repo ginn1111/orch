@@ -157,6 +157,8 @@ A Task shows `NEED_DECISION` and Herdr notifies. Answer in the Inbox thread `gin
 | `Fix it manually` | run `gorch.attach` and commit the fix in the worktree; the next Poll reviews it again |
 | `Abandon` | the worktree, workspace and unpublished branch are removed; Tasks directly stacked on it become Blocked Runs |
 
+Keep the Task branch checked out in its worktree. A WAITING Task blocks if the branch changes or Git reports local edits or untracked files. Before the Scribe starts, commit or stash any work you want to keep (include untracked files with `git stash -u`). The Task stays in `RECONCILING` until a Poll finds a clean checkout of the Task branch. If the checkout changes or has local edits when the Scribe finishes, the Task asks for a decision and leaves the worktree intact.
+
 When a dependency was abandoned, the Blocked Run offers:
 
 | Answer | What happens |

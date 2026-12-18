@@ -50,7 +50,7 @@ export const dependencyConflictBlock = ({ branches, files }) => ({
 /** The Blocked Run for a commit or an uncommitted edit a human made in a WAITING Task's worktree: the Task did not start, so nothing was reset or discarded. */
 export const humanCommitBlock = () => ({
   kind: BLOCKED_KINDS.humanCommitWaiting,
-  findings: ['A human commit exists in the WAITING worktree, or it has uncommitted changes to tracked files; it was not reset onto the first dependency\'s reviewed head.'],
+  findings: ['A human commit exists in the WAITING worktree, or its checkout changed or has local files to preserve; it was not reset onto the first dependency\'s reviewed head.'],
   questions: [],
 });
 

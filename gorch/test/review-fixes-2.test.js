@@ -1,7 +1,7 @@
 // Code-review findings on the Task Workspace work, round 2. Mocked seam only; assertions on external results.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CHOICES } from '../src/inbox.js';
 import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
@@ -110,6 +110,10 @@ describe('an uncommitted edit in a WAITING worktree', () => {
     assert.equal(readFileSync(`${CLIENT_DIR()}/README.md`, 'utf8'), '# edited by a human, not committed\n');
     const [message] = w.inboxMessages().filter((m) => m.thread === 'ginflow/auth-refresh/client');
     assert.match(message.body ?? JSON.stringify(message), /human commit exists in the WAITING worktree/);
+    w.answer('msg_1', [CHOICES.narrow]);
+    await w.poll();
+    assert.equal(w.stateFile().tasks['auth-refresh/client'].phase, 'reconciling');
+    assert.equal(readFileSync(`${CLIENT_DIR()}/README.md`, 'utf8'), '# edited by a human, not committed\n');
     assert.equal(w.cao.requests.filter((r) => r.working_directory.endsWith('/client')).length, 0);
   });
 });
@@ -157,4 +161,24 @@ describe('the status pane loop', () => {
     assert.equal(exited, null, `the pane stopped: ${out}`);
     assert.match(out, /JSON|Unexpected|position/);
   });
+});
+
+it('leaves a different branch checked out in the WAITING worktree untouched', async () => {
+  await waitingClientWhoseDependencyPassed();
+  w.git('-C', CLIENT_DIR(), 'switch', '-c', 'human');
+  w.git('-C', CLIENT_DIR(), 'commit', '--allow-empty', '-m', 'human work');
+  const head = w.git('rev-parse', 'human');
+  await w.poll();
+  assert.equal(w.git('rev-parse', 'human'), head);
+  assert.equal(w.stateFile().tasks['auth-refresh/client'].phase, 'blocked');
+});
+
+it('preserves an untracked file that the dependency would overwrite', async () => {
+  await waitingClientWhoseDependencyPassed();
+  mkdirSync(`${CLIENT_DIR()}/src`, { recursive: true });
+  const path = `${CLIENT_DIR()}/src/refresh.js`;
+  writeFileSync(path, 'human work');
+  await w.poll();
+  assert.equal(readFileSync(path, 'utf8'), 'human work');
+  assert.equal(w.stateFile().tasks['auth-refresh/client'].phase, 'blocked');
 });

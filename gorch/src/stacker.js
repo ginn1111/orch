@@ -164,18 +164,13 @@ function takeReviewedHeads(ctx, { path, branch, dependencies }) {
   return { base: target };
 }
 
-/**
- * Move a WAITING Task's worktree from the shaped commit it was opened at to `start`, its first dependency's reviewed head (`git reset --hard`).
- * Only while the branch is still where it was opened (or already at `start`: a crash after the reset) and no tracked file has uncommitted
- * edits: what a human did there is never discarded. Returns false then, and the worktree is left as it is.
- */
+// A crash may leave the branch already at start. Check the actual checkout even then.
 function resetToFirstHead(ctx, waiting, start) {
+  if (!ctx.git.cleanTaskWorktree(waiting)) return false;
   const head = ctx.git.revParse(waiting.branch);
   if (head === start) return true;
   if (head !== waiting.openedAt) return false;
-  if (ctx.git.run('-C', waiting.path, 'status', '--porcelain', '--untracked-files=no') !== '') return false; // untracked files survive a reset
-  ctx.git.run('-C', waiting.path, 'reset', '--hard', start);
-  return true;
+  return ctx.git.try('-C', waiting.path, 'reset', '--keep', start) !== null;
 }
 
 const headsOf = (dependencies) => dependencies.map((d) => ({ branch: d.branch, head: d.reviewedCommit }));

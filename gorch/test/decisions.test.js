@@ -482,6 +482,19 @@ describe('a worker that asks instead of guessing', () => {
     assert.deepEqual(agents(), ['implementer', 'scribe', 'implementer', 'reviewer']);
   });
 
+  it('preserves edits made during a Scribe step and forwards its question', async () => {
+    await blockedThenAnswered(CHOICES.narrow);
+    const file = join(worktree(), 'README.md');
+    w.cao.queue((request) => {
+      writeFileSync(file, 'local changes');
+      return reportResult(request, asks('Which section?'));
+    });
+    await w.poll();
+    assert.equal(readFileSync(file, 'utf8'), 'local changes');
+    assert.equal(state(), 'NEED_DECISION');
+    assert.match(posts()[1].stdin.body, /Which section\?/);
+  });
+
   it('a Scribe question is a Blocked Run, its commit dropped', async () => {
     await blockedThenAnswered(CHOICES.narrow);
     const before = head();

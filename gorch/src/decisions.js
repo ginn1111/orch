@@ -97,15 +97,24 @@ function scribeProblem(ctx, task) {
 }
 
 async function reconcile(ctx, task, scribeRequest) {
+  // Wait for the operator to save local work before giving the Scribe a rollback point.
+  if (!task.step) {
+    if (!ctx.git.cleanTaskWorktree(task)) return void ctx.log(`${taskKey(task)}: Scribe waiting for a clean checkout of ${task.branch}; commit or stash local work`);
+    task.decision.headBefore = ctx.git.revParse(task.branch);
+  }
   const r = await advanceStep(ctx, task, 'scribe', () => scribeRequest(ctx, task), { tab: true });
   if (r.status !== 'completed') return void ctx.log(`${taskKey(task)}: ${describeStep('scribe', r)}`);
+  if (!ctx.git.cleanTaskWorktree(task)) {
+    const question = r.result.status === 'question' ? r.result.summary : 'The Scribe finished with an unexpected checkout.';
+    return void workerAsked(ctx, task, 'scribe', `${question} Local work was preserved. Restore a clean checkout of ${task.branch} before retrying.`);
+  }
   if (r.result.status === 'question') {
-    ctx.git.run('-C', task.path, 'reset', '--hard', task.decision.headBefore);
+    ctx.git.run('-C', task.path, 'reset', '--keep', task.decision.headBefore);
     return void workerAsked(ctx, task, 'scribe', r.result.summary);
   }
   const problem = scribeProblem(ctx, task);
   if (!problem) return task.decision.choice === CHOICE.followUp ? followUpRecorded(ctx, task) : scribeRecorded(ctx, task);
-  ctx.git.run('-C', task.path, 'reset', '--hard', task.decision.headBefore);
+  ctx.git.run('-C', task.path, 'reset', '--keep', task.decision.headBefore);
   scribeDropped(ctx, task, problem);
 }
 
