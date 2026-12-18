@@ -12,7 +12,7 @@ import { applyRequests } from './change.js';
 import { advanceDecision } from './decisions.js';
 import { createGit } from './git.js';
 import { detectHandoffs, REJECTION_REMEDY } from './handoff.js';
-import { createHerdr, statusCommand } from './herdr.js';
+import { createHerdr, reportWorkspace } from './herdr.js';
 import { createInbox } from './inbox.js';
 import { cleanUpMerged, watchMerge } from './merge.js';
 import { reportParentPrState, syncParentPr } from './parent-pr.js';
@@ -77,12 +77,11 @@ function reportRejections(ctx) {
     if (!handoff.rejected || handoff.reported) continue;
     const name = handoff.path.replace(/^.*\//, '').replace(/\.md$/, '');
     try {
-      handoff.workspaceId ??= ctx.herdr.createWorkspace({ label: `${name} · rejected` });
-      ctx.herdr.reportTokens(handoff.workspaceId, { state: 'REJECTED' });
-      if (!handoff.statusPane) {
-        ctx.herdr.openStatusPane(handoff.workspaceId, statusCommand(ctx.config, '--rejected', key));
-        handoff.statusPane = true; // saved below even when the notification fails: the pane is opened once
+      if (!handoff.workspaceId) {
+        handoff.workspaceId = ctx.herdr.createWorkspace({ label: `${name} · rejected` });
+        ctx.save();
       }
+      if (!reportWorkspace(ctx, handoff, { state: 'REJECTED' }, '--rejected', key)) continue;
       ctx.herdr.notify(`Spec ${name} rejected`, `${handoff.rejected}. ${REJECTION_REMEDY}`);
       handoff.reported = true;
     } catch (error) {

@@ -54,3 +54,28 @@ const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
  */
 export const statusCommand = (config, ...target) =>
   `GINFLOW_REPO=${quote(config.repo)} HERDR_PLUGIN_STATE_DIR=${quote(config.stateDir)} node ${quote(fileURLToPath(new URL('../bin/status.js', import.meta.url)))} ${target.map(quote).join(' ')} --watch`;
+
+/** Save each successful update independently so retries only repeat failed Herdr calls. */
+export function reportWorkspace(ctx, record, tokens, ...target) {
+  const { workspaceId } = record;
+  if (!record.statusPane) {
+    try {
+      ctx.herdr.openStatusPane(workspaceId, statusCommand(ctx.config, ...target));
+      record.statusPane = true;
+      ctx.save();
+    } catch (error) {
+      ctx.log(`could not open the status pane of ${target.at(-1)}: ${error.message}`);
+    }
+  }
+  const reported = JSON.stringify(tokens);
+  if (record.reportedTokens !== reported) {
+    try {
+      ctx.herdr.reportTokens(workspaceId, tokens);
+      record.reportedTokens = reported;
+      ctx.save();
+    } catch (error) {
+      ctx.log(`could not report ${tokens.state} for ${target.at(-1)}: ${error.message}`);
+    }
+  }
+  return record.statusPane && record.reportedTokens === reported;
+}

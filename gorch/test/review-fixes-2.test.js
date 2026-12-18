@@ -55,6 +55,7 @@ describe('a rejected spec whose notification failed', () => {
     await w.poll();
     assert.equal(w.notifications().length, 1);
     assert.equal(paneRuns('--rejected'), 1);
+    assert.equal(w.calls('herdr').filter((c) => c.argv.includes('state=REJECTED')).length, 1);
   });
 });
 

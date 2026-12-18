@@ -4,7 +4,7 @@
 // dependency's branch only counts once that branch itself reached the Parent Branch. A task PR squash- or rebase-merged at its reviewed head
 // counts through the commit GitHub's merge made (`task.mergeCommit`). The plugin never merges or approves anything; a human does.
 // Its state shows in a Herdr workspace of its own per spec: `{slug} · Parent PR`; its label never changes, its state is a token and its status pane (`src/status.js`) shows the PR link and the Tasks.
-import { statusCommand } from './herdr.js';
+import { reportWorkspace } from './herdr.js';
 import { handoffKeyOf, hasPassedReview, taskKey, taskRef } from './task-lifecycle.js';
 
 const parentPrBody = ({ handoff, spec, entries, defaultBranch }) =>
@@ -70,22 +70,12 @@ export function reportParentPrState(ctx, handoff) {
   if (!state) return;
   const parentPr = handoff.parentPr;
   const tokens = { state, pr: parentPr.url };
-  const reported = JSON.stringify(tokens);
-  if (parentPr.reportedTokens === reported && parentPr.statusPane) return;
   try {
     if (!parentPr.workspaceId) {
       parentPr.workspaceId = ctx.herdr.createWorkspace({ label: `${handoff.slug} · Parent PR` });
       ctx.save();
     }
-    if (!parentPr.statusPane) {
-      ctx.herdr.openStatusPane(parentPr.workspaceId, statusCommand(ctx.config, '--parent-pr', handoffKeyOf(handoff)));
-      parentPr.statusPane = true;
-    }
-    if (parentPr.reportedTokens !== reported) {
-      ctx.herdr.reportTokens(parentPr.workspaceId, tokens);
-      parentPr.reportedTokens = reported;
-    }
-    ctx.save();
+    reportWorkspace(ctx, parentPr, tokens, '--parent-pr', handoffKeyOf(handoff));
   } catch (error) {
     ctx.log(`could not report ${state} for ${handoff.slug}: ${error.message}`);
   }

@@ -15,7 +15,7 @@
 //     (`refreshPending`, after a dependency conflict) goes through `refresh` first, then resumes.
 import { join } from 'node:path';
 import { BLOCKED_KINDS, blockWithoutPatch, dependencyConflictBlock, humanCommitBlock, sendBlockedRun, workerQuestionBlock } from './blocked-run.js';
-import { statusCommand } from './herdr.js';
+import { reportWorkspace } from './herdr.js';
 import { attemptInbox, CHOICE, DEPENDENCY_ABANDONED_CHOICES } from './inbox.js';
 
 // ---- identity ------------------------------------------------------------------------------------------------------------------------------
@@ -391,32 +391,8 @@ function taskTokens(ctx, task, state) {
   return { state, step: task.step?.role ?? '-', loop: task.loop ? `${task.loop}/${maxLoops}` : '-', pr: task.prUrl ?? '-' };
 }
 
-/** The Task Workspace's first tab shows the status pane, set up once (`statusPane`); a Herdr failure is retried next poll. */
-function openStatusPane(ctx, task) {
-  if (task.statusPane) return;
-  try {
-    ctx.herdr.openStatusPane(task.workspaceId, statusCommand(ctx.config, taskKey(task)));
-    task.statusPane = true;
-    ctx.save();
-  } catch (error) {
-    ctx.log(`could not open the status pane of ${taskKey(task)}: ${error.message}`);
-  }
-}
-
-/** Push the Task's tokens to its workspace, once per change; the label never changes. A Herdr failure is retried next poll. */
 export function reportTaskState(ctx, task) {
   if (!task.workspaceId) return;
   const state = stateOf(task);
-  if (!state) return;
-  openStatusPane(ctx, task);
-  const tokens = taskTokens(ctx, task, state);
-  const reported = JSON.stringify(tokens);
-  if (task.reportedTokens === reported) return;
-  try {
-    ctx.herdr.reportTokens(task.workspaceId, tokens);
-    task.reportedTokens = reported;
-    ctx.save();
-  } catch (error) {
-    ctx.log(`could not report ${state} for ${taskKey(task)}: ${error.message}`);
-  }
+  if (state) reportWorkspace(ctx, task, taskTokens(ctx, task, state), taskKey(task));
 }
