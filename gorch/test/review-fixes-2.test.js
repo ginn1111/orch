@@ -1,7 +1,8 @@
 // Code-review findings on the Task Workspace work, round 2. Mocked seam only; assertions on external results.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { CHOICES } from '../src/inbox.js';
 import { createWorld, implementer, reviewer, specText } from '../testkit/world.js';
 
 let w;
@@ -108,5 +109,31 @@ describe('an uncommitted edit in a WAITING worktree', () => {
     const [message] = w.inboxMessages().filter((m) => m.thread === 'ginflow/auth-refresh/client');
     assert.match(message.body ?? JSON.stringify(message), /human commit exists in the WAITING worktree/);
     assert.equal(w.cao.requests.filter((r) => r.working_directory.endsWith('/client')).length, 0);
+  });
+});
+
+describe('step files', () => {
+  const stepDirs = () => (existsSync(`${w.dirs.state}/steps`) ? readdirSync(`${w.dirs.state}/steps`) : []);
+
+  it('stay while the Task lives, and go when its PR is merged', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('pass'));
+    await w.poll();
+    assert.equal(stepDirs().length, 2);
+    w.mergeOnGithub(1);
+    await w.poll();
+    assert.equal(w.stateFile().tasks['auth-refresh/api'].phase, 'merged');
+    assert.deepEqual(stepDirs(), []);
+  });
+
+  it('go when the Task is abandoned', async () => {
+    w.shape();
+    w.cao.queue(implementer(), reviewer('escalate', { decision_boundaries: [] }));
+    await w.poll();
+    assert.equal(stepDirs().length, 2);
+    w.answer('msg_1', [CHOICES.abandon]);
+    await w.poll();
+    assert.equal(w.stateFile().tasks['auth-refresh/api'].phase, 'abandoned');
+    assert.deepEqual(stepDirs(), []);
   });
 });

@@ -6,9 +6,10 @@
 //                `GINFLOW_STEP_DIR: <absolute path>`
 //   result.json  `{ "status": "done" | "question" | "error", "summary": string }`, written by every role
 //   verdict      the Review Verdict block, written by the Reviewer
+// The step directories stay until the Task merges or is abandoned (`removeStepFiles`), so a step's files can be read after the fact.
 // A completed step with no valid result.json (or a Reviewer step with no verdict file) is an error, like a step with `status: error`.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { closeRoleTab } from './cleanup.js';
 import { taskKey } from './task-lifecycle.js';
@@ -76,6 +77,12 @@ export const STEP_FILES = { prompt: 'prompt.md', result: 'result.json', verdict:
 const RESULT_STATUSES = ['done', 'question', 'error'];
 
 export const stepDir = (config, jobId) => resolve(config.stateDir, 'steps', jobId);
+
+/** Delete every step directory of the Task (`task.stepJobs`, recorded as each step starts): its Task merged or was abandoned, so nobody reads them again. */
+export function removeStepFiles(ctx, task) {
+  for (const jobId of task.stepJobs ?? []) rmSync(stepDir(ctx.config, jobId), { recursive: true, force: true });
+  delete task.stepJobs;
+}
 
 /** The short instruction CAO sends to the agent; its first line names the step directory. */
 const instruction = (dir, files) => `GINFLOW_STEP_DIR: ${dir}
@@ -208,6 +215,7 @@ export async function advanceStep(ctx, task, role, buildRequest, { requires = []
   const sessionName = tab ? sessionFor(ctx, task) : null;
   const before = sessionName ? tabIds(ctx, task) : null;
   task.attempts = { ...task.attempts, [role]: (task.attempts?.[role] ?? 0) + 1 };
+  task.stepJobs = [...(task.stepJobs ?? []), jobId];
   task.step = { role, jobId, attempt: task.attempts[role], agent: request.agent, startedAt: new Date().toISOString(), ...(before ? { tabsBefore: before } : {}) };
   ctx.save();
   let r;

@@ -1,6 +1,7 @@
 // Merge watcher: notices a human merged a task PR, keeps the stack valid, and leaves nothing behind.
 // Retargets PRs stacked on the merged branch to that PR's own base, removes the worktree, closes the Herdr workspace and resolves the Inbox thread.
 // Each cleanup step is remembered in `task.cleanup`, so a step that fails (Herdr or the Inbox unreachable) is retried on the next poll without repeating the others.
+import { removeStepFiles } from './cao.js';
 import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
 import { merged } from './task-lifecycle.js';
 
@@ -9,6 +10,7 @@ const steps = (ctx, task) => [
   ['worktree', () => removeWorktree(ctx, task)],
   ['workspace', () => closeWorkspace(ctx, task)],
   ['thread', () => ctx.inbox.resolveThread(task)],
+  ['stepFiles', () => removeStepFiles(ctx, task)],
 ];
 
 /** Run the cleanup steps still pending for a merged Task. */

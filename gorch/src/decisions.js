@@ -14,7 +14,7 @@
 //                 Follow-up        the Scribe drafts a Follow-up Spec (a Task that never started gets a worktree for it first), then the
 //                                  Task is abandoned, its branch kept because it holds the draft.
 // Every Inbox failure changes nothing and is retried on the next poll.
-import { advanceStep, describeStep } from './cao.js';
+import { advanceStep, describeStep, removeStepFiles } from './cao.js';
 import { BLOCKED_KINDS } from './blocked-run.js';
 import { attemptInbox, CHOICE, CHOICES, DEPENDENCY_ABANDONED_CHOICES, questionState } from './inbox.js';
 import { cleanUp, closeWorkspace, removeWorktree } from './cleanup.js';
@@ -131,6 +131,7 @@ const abandonSteps = (ctx, task) => [
   ['worktree', () => removeWorktree(ctx, task, { force: true })], // whatever was left in it goes too
   ['workspace', () => closeWorkspace(ctx, task)],
   ['branch', () => deleteBranch(ctx, task)],
+  ['stepFiles', () => removeStepFiles(ctx, task)],
 ];
 
 /** Advance a Task that is a Blocked Run or applying a Human Decision. `scribeRequest(ctx, task)` builds the Scribe's CAO request. */
