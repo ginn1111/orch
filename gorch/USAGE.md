@@ -230,21 +230,27 @@ Once:
 
 1. Log in to `omp` on your machine. Your `~/.omp` is mounted read-write, and its `agent` folder (your login and settings) is mounted on its own, so a `~/.omp/agent` that is a symlink to a folder elsewhere still works. Without either, compose refuses to start; with an empty agent folder, the check stops with exit 3 before anything is created.
 2. Copy `docker/integration/integration.env.example` to `docker/integration/integration.env` (untracked) and fill it in: `GINFLOW_SANDBOX_REPO`, and the bot's token or GitHub App. An App's private key goes in `docker/integration/secrets/github-app.pem` (untracked). A `.ginflow/.env.local` in your checkout overrides these settings. The token reaches the check only: Herdr, CAO and the Inbox start without it, so the agents never see it.
-3. Log in to `gh` as yourself, never as the bot: `docker compose run --rm integration gh auth login`. The login is kept in the `gh-config` Docker volume.
+3. Log in to `gh` as yourself, never as the bot: `make integration-gh-login`. The login is kept in the `gh-config` Docker volume.
 
 Then:
 
 ```sh
-docker compose build
-docker compose run --rm integration --prereqs-only   # the doctor
-docker compose run --rm --service-ports integration  # the full check; any arguments go to integration-check.js
+make integration-build
+make integration-prereqs                         # the doctor
+make integration                                 # the full check
+make integration ARGS="--keep --timeout 60"      # ARGS go to integration-check.js
+make integration ARGS="--branch plan/ready --keep" # run an existing marked branch from the sandbox repo
 ```
 
-Your checkout is mounted read-only, so the check runs the code you have now, with no rebuild. The saved responses land in `.local/integration-check/<UTC time>/` unless you pass `--out` (a path inside the container, such as `/out/mine`). A terminal is attached for the two Inbox prompts, and `--service-ports` publishes the container's Inbox at `http://127.0.0.1:19400/` on your machine. The check's Inbox links name the container's own port, which startup prints: open them with `19400` instead. Without `--service-ports`, add `--no-prompt` to skip those two checks.
+For `--branch`, first commit the spec with `status: shaped` on a dedicated branch and push it to the configured throwaway sandbox. The selected branch tip must itself be the commit that sets exactly one spec to `status: shaped`. The harness runs the real watcher against that commit in an isolated local Parent Branch; it does not seed or push the selected source branch. Generated task refs and PRs use the spec slug and are cleaned up unless `--keep` is set; the selected branch and pre-existing refs/PRs are preserved. Output covers branch/ref provenance, watcher handoff, task scheduling, each task's review/publish result, and Parent PR outcome. This harness does not infer or run a project build command.
 
-A tool that does not come up stops the check with exit 3 and the end of its log. Any other command (`bash`, `gh ...`, `cao ...`) runs after the same startup, even when a tool failed, so you can look around. `bash docker/integration/smoke-test.sh` checks the image itself: versions, startup and argument passing, with no credentials and no model credits.
+`make` alone lists the targets. Each runs `docker compose` (override with `COMPOSE=...`).
 
-The container runs as root. With rootful Docker and a non-root login, what it writes on your machine (new files in `~/.omp`, `.local/integration-check/`, and `docker/integration/secrets/` when Docker creates it) belongs to root: create `docker/integration/secrets/` yourself before the first run, and use rootless Docker if root-owned files in `~/.omp` are a problem.
+Your checkout is mounted read-only, so the check runs the code you have now, with no rebuild. The saved responses land in `.local/integration-check/<UTC time>/` unless you pass `--out` (a path inside the container, such as `ARGS="--out /out/mine"`). A terminal is attached for the two Inbox prompts, and `make integration` publishes the container's Inbox at `http://127.0.0.1:19400/` on your machine. The check's Inbox links name the container's own port, which startup prints: open them with `19400` instead. To skip those two checks, pass `ARGS=--no-prompt`.
+
+A tool that does not come up stops the check with exit 3 and the end of its log. `make integration-shell` opens `bash` after the same startup, even when a tool failed, so you can look around (`cao ...`, `gh ...`). `make integration-smoke` checks the image itself: versions, startup and argument passing, with no credentials and no model credits.
+
+The container runs as root. With rootful Docker and a non-root login, what it writes on your machine (new files in `~/.omp`, and `.local/integration-check/` or `docker/integration/secrets/` when Docker creates them) belongs to root. The `make` targets create those two folders as you before the container starts; use rootless Docker if root-owned files in `~/.omp` are a problem.
 
 ## When something is wrong
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts the real tools the integration check drives, then runs it:
-#   docker compose run --rm integration [check args]   -> node gorch/bin/integration-check.js [check args]
-#   docker compose run --rm integration <command> ...  -> the command, after the same startup (gh auth login, bash, cao ...)
+#   make integration ARGS="[check args]"           -> node gorch/bin/integration-check.js [check args]
+#   make integration-shell / integration-gh-login  -> bash / gh auth login, after the same startup (see the Makefile)
 # A tool that does not come up stops the check with exit 3 and the end of its log.
 set -euo pipefail
 
