@@ -5,6 +5,8 @@
 // harnesses, the Inbox turned on, a bot token and model credits.
 import { isCaoTabName, settledTabName } from './tab-names.js';
 import { InboxRefused, InboxUnreachable, questionState } from './inbox.js';
+import { findShapedCommits } from './handoff.js';
+import { parseFrontmatter } from './yaml.js';
 
 export const USAGE = `Ginflow integration check: runs the plugin against the real CAO, Plannotator Inbox, Herdr and a sandbox GitHub repository.
 Run it by hand on your own machine. It needs logged-in harnesses, the Inbox turned on, a bot token and model credits; it is never part of CI.
@@ -24,10 +26,12 @@ Options:
   --no-prompt           do not ask you to pick and send an Inbox answer; those two checks are skipped
   --out <dir>           where to save the real tools' responses (default: a temp directory, printed at the end)
   --timeout <minutes>   how long to wait for every Task to be reviewed and published (default 120)
+  --branch <branch>     run the exact tip of a shaped branch already pushed to the configured sandbox (never seeds or changes it)
   --help                this text
 
 Environment (the plugin's own, plus the sandbox):
   GINFLOW_SANDBOX_REPO  owner/name of the sandbox GitHub repository (required; it must not be a repository you care about)
+  --branch mode requires your own \`status: shaped\` commit on that branch. It runs the real watcher against that commit in an isolated local parent branch; generated task branches/PRs are scoped to the spec slug. It does not run an inferred build command.
   GINFLOW_GITHUB_TOKEN  the bot's token (it is passed only to gh and git push); or, for a GitHub App bot, GINFLOW_GITHUB_APP_ID and GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH, the App installed on the sandbox repository
   GINFLOW_BOT_LOGIN     the bot's login, when you want it checked (optional)
   GINFLOW_CAO_URL       cao-server (default http://localhost:9889)
@@ -39,7 +43,7 @@ Your own \`gh\` login (not the bot's) reads the default branch's rules. The scri
 `;
 
 export function parseArgs(argv) {
-  const args = { help: false, prereqsOnly: false, keep: false, prompt: true, out: null, timeoutMinutes: 120 };
+  const args = { help: false, prereqsOnly: false, keep: false, prompt: true, out: null, timeoutMinutes: 120, branch: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--help' || a === '-h') args.help = true;
@@ -50,7 +54,8 @@ export function parseArgs(argv) {
     else if (a === '--timeout') {
       args.timeoutMinutes = Number(argv[++i]);
       if (!(args.timeoutMinutes > 0)) fail('--timeout needs a positive number of minutes');
-    } else fail(`unknown option ${a}`);
+    } else if (a === '--branch') args.branch = argv[++i] ?? fail('--branch needs a branch name');
+    else fail(`unknown option ${a}`);
   }
   return args;
 }
@@ -166,6 +171,22 @@ export function parseCaoSetting(out) {
 }
 
 const collapseWhitespace = (text) => String(text).replace(/\s+/g, ' ').trim();
+
+/** Find the unique shaped handoff that is exactly the selected ref tip and is not on the default branch's first-parent history. */
+export function selectSourcedHandoff(git, ref, defaultBranch) {
+  const commit = git.revParse(ref);
+  const found = findShapedCommits(git).filter((entry) => entry.commit === commit && parseFrontmatter(git.show(entry.commit, entry.path))?.data.status === 'shaped');
+  if (found.length !== 1) return { ok: false, reason: `ref ${ref} at ${commit.slice(0, 8)} must itself be the unique commit setting exactly one spec to status: shaped` };
+  if (git.lines('rev-list', '--first-parent', defaultBranch).includes(commit)) return { ok: false, reason: `selected shaped commit ${commit} is on the default branch first-parent` };
+  return { ok: true, commit, path: found[0].path };
+}
+
+/** Refuse to run when any generated task ref or any-state PR already occupies its namespace. */
+export function sourcedCollision(branch, refs, pullRequests) {
+  if (refs.includes(branch)) return `task branch ${branch} already exists; refusing to touch existing work`;
+  if (pullRequests.length > 0) return `a pre-existing PR already uses ${branch}; refusing to touch it`;
+  return null;
+}
 
 // ---- default-branch rules ------------------------------------------------------------------------------------------
 

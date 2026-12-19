@@ -17,8 +17,10 @@ import { createHerdr } from '../src/herdr.js';
 import { findShapedCommits } from '../src/handoff.js';
 import { appBotLogin, installationAccess } from '../src/github-app.js';
 import { createInbox, threadName } from '../src/inbox.js';
-import { CHECK_TASKS, checkPrerequisites, checkSpecText, classifyTimeoutResult, createReporter, describeDiff, diffShapes, evaluateRules, graphSettled, isCaoTabName, judgeStepFiles, judgeStepTab, MOCK_SAMPLES, parseArgs, questionStates, roleOfStep, settledTabName, threadMessages, TIMEOUT_STEP, USAGE } from '../src/integration-check.js';
+import { CHECK_TASKS, checkPrerequisites, checkSpecText, classifyTimeoutResult, createReporter, describeDiff, diffShapes, evaluateRules, graphSettled, isCaoTabName, judgeStepFiles, judgeStepTab, MOCK_SAMPLES, parseArgs, questionStates, roleOfStep, selectSourcedHandoff, sourcedCollision, settledTabName, threadMessages, TIMEOUT_STEP, USAGE } from '../src/integration-check.js';
 import { createContext, poll } from '../src/poll.js';
+import { readTaskGraph } from '../src/task-graph.js';
+import { parseFrontmatter } from '../src/yaml.js';
 import { READY_LABEL } from '../src/publisher.js';
 import { loadState, saveState } from '../src/state.js';
 import { decide, parseVerdict } from '../src/verdict.js';
@@ -49,10 +51,20 @@ if (args.help) {
 
 const base = loadConfig();
 const sandboxName = process.env.GINFLOW_SANDBOX_REPO;
-// A GitHub App bot: its installation token for the sandbox, and its `{slug}[bot]` login (`gh api user` is refused to installation tokens).
-const sandboxOwnerRepo = /^([^/]+)\/([^/]+)$/.exec(sandboxName ?? '');
-const app = base.githubApp && sandboxOwnerRepo ? await installationAccess(base.githubApp, { owner: sandboxOwnerRepo[1], repo: sandboxOwnerRepo[2] }) : undefined;
-const cfg = { caoUrl: base.caoUrl, botToken: base.githubToken ?? app?.token, appPermissions: app?.permissions, botLogin: process.env.GINFLOW_BOT_LOGIN, appLogin: base.githubApp ? await appBotLogin(base) : undefined, sandboxRepo: sandboxName };
+// A GitHub App bot needs both its sandbox installation token and its `{slug}[bot]` login (`gh api user` refuses installation tokens).
+const sandboxOwnerRepo = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(sandboxName ?? '');
+let app, appLogin, appError;
+if (base.githubApp && sandboxOwnerRepo) {
+  const [, owner, repo] = sandboxOwnerRepo;
+  try {
+    const access = await installationAccess(base.githubApp, { owner, repo });
+    appLogin = await appBotLogin(base);
+    app = access;
+  } catch (error) {
+    appError = `${error.message}. Check that the configured key is readable here and that the App installation includes ${sandboxName}.`;
+  }
+}
+const cfg = { caoUrl: base.caoUrl, botToken: base.githubToken ?? app?.token, appPermissions: app?.permissions, botLogin: process.env.GINFLOW_BOT_LOGIN, appLogin, sandboxRepo: sandboxName };
 const botEnv = envWithToken({ githubToken: cfg.botToken });
 const ownEnv = envWithoutToken(); // the operator's own `gh` login
 
@@ -64,8 +76,11 @@ const { missing, manual, facts } = await checkPrerequisites(cfg, {
   inboxCall: (action, payload) => inboxProbe.call(action, payload),
 });
 if (missing.length > 0) {
-  console.error('Prerequisites missing; nothing was started or created:');
-  for (const m of missing) console.error(`  - ${m.name}: ${m.message}`);
+  console.error('Prerequisites missing; no workflow resources were created:');
+  for (const m of missing) {
+    if (m.name === 'bot token' && base.githubApp && !sandboxOwnerRepo) continue;
+    console.error(`  - ${m.name}: ${m.name === 'bot token' ? appError ?? m.message : m.message}`);
+  }
   process.exit(2);
 }
 for (const line of manual) console.error(`MANUAL prerequisite: ${line}`);
@@ -179,6 +194,8 @@ const interactive = args.prompt && process.stdin.isTTY;
 
 try {
   console.log(`Integration check ${slug}: sandbox ${cfg.sandboxRepo}, working directory ${work}\n`);
+  if (args.branch) await runSourcedScenario();
+  else {
   gitCloneAndShape();
   const config = configFor(stateDir);
   const repoGit = createGit(clone, envWithoutToken(), envWithToken(config));
@@ -398,13 +415,16 @@ try {
     if (!mock) continue;
     for (const d of diffShapes(MOCK_SAMPLES[mock], real)) report.diff(name, describeDiff(d));
   }
+  }
 } catch (error) {
   report.fail('Integration check', error.stack ?? error.message);
 } finally {
   globalThis.fetch = realFetch;
-  await cleanup();
-  console.log(`\nReal responses saved in ${outDir}`);
-  process.exitCode = report.summary();
+  if (!args.branch) {
+    await cleanup();
+    console.log(`\nReal responses saved in ${outDir}`);
+    process.exitCode = report.summary();
+  }
 }
 
 // ---- helpers (function declarations: hoisted above their use) -----------------------------------------------------------
@@ -599,6 +619,115 @@ function openPrs() {
 function openWorkspaces() {
   const state = loadState(stateDir);
   return [...made.workspaces, ...Object.values(state.tasks).map((t) => t.workspaceId), ...Object.values(state.handoffs).flatMap((h) => [h.workspaceId, h.parentPr?.workspaceId])].filter(Boolean);
+}
+
+async function runSourcedScenario() {
+  let sourceCommit;
+  let scenarioBranch;
+  let scenarioSlug;
+  try {
+    run('gh', ['repo', 'clone', cfg.sandboxRepo, clone], { env: botEnv });
+    git('config', 'credential.helper', '!gh auth git-credential');
+    git('config', 'user.name', facts.botLogin);
+    git('config', 'user.email', `${facts.botLogin}@users.noreply.github.com`);
+    git('check-ref-format', '--branch', args.branch);
+    git('fetch', '--no-tags', 'origin', `refs/heads/${args.branch}`);
+    sourceCommit = git('rev-parse', 'FETCH_HEAD');
+    scenarioBranch = `ginflow-check/${id}/parent`;
+    git('checkout', '-q', '-b', scenarioBranch, sourceCommit);
+    const repoGit = createGit(clone, envWithoutToken(), envWithToken({ ...base, githubToken: cfg.botToken }));
+    const selected = selectSourcedHandoff(repoGit, sourceCommit, `origin/${facts.defaultBranch}`);
+    ensure(selected.ok, selected.reason);
+    const handoff = selected;
+    const spec = readTaskGraph(git('show', `${handoff.commit}:${handoff.path}`));
+    ensure(spec.ok, `selected handoff ${handoff.path} is invalid: ${spec.reason}`);
+    scenarioSlug = spec.spec.slug;
+    for (const task of spec.spec.tasks) {
+      const branch = taskBranch({ slug: scenarioSlug, taskId: task.id });
+      const remoteRefs = git('ls-remote', '--heads', 'origin', branch).split('\n').filter(Boolean).map((line) => line.split('\t')[1]?.replace('refs/heads/', '')).filter(Boolean);
+      const prs = JSON.parse(gh(['pr', 'list', '--state', 'all', '--head', `${cfg.sandboxRepo.split('/')[0]}:${branch}`, '--json', 'number,url']));
+      ensure(!sourcedCollision(branch, remoteRefs, prs), sourcedCollision(branch, remoteRefs, prs));
+    }
+    const oldHandoffs = Object.fromEntries(findShapedCommits(repoGit).filter((f) => f.commit !== handoff.commit).map((f) => [`${f.commit}:${f.path}`, { commit: f.commit, path: f.path, rejected: 'historical handoff excluded by selected branch scenario', reported: true }]));
+    saveState(stateDir, { handoffs: oldHandoffs, tasks: {} });
+    report.pass('Source ref provenance', `${args.branch} resolved to ${sourceCommit}; selected shaped event ${handoff.commit} (${handoff.path})`);
+    const config = configFor(stateDir);
+    await poll(config, log);
+    const state = loadState(stateDir);
+    const recorded = Object.values(state.handoffs).find((h) => h.commit === handoff.commit && h.path === handoff.path);
+    ensure(recorded, `watcher did not record ${handoff.commit}:${handoff.path} during poll`);
+    report.pass('Watcher scan and handoff', `${recorded.slug} detected at ${recorded.commit}`);
+    const taskDefs = spec.spec.tasks;
+    const states = () => loadState(stateDir);
+    const scheduled = () => taskDefs.map((d) => states().tasks[taskKey({ slug: scenarioSlug, taskId: d.id })]);
+    ensure(scheduled().some(Boolean), `poll did not schedule tasks for ${scenarioSlug}`);
+    report.pass('Task scheduling', scheduled().filter(Boolean).map((t) => `${t.taskId}:${t.phase}`).join(', '));
+    const deadline = Date.now() + args.timeoutMinutes * 60_000;
+    while (Date.now() < deadline && scheduled().some((t) => !t || !['published', 'blocked', 'blocking', 'abandoned'].includes(t.phase))) {
+      await sleep(20_000);
+      await poll(config, log);
+    }
+    const tasks = scheduled();
+    for (const [i, def] of taskDefs.entries()) {
+      const task = tasks[i];
+      if (!task) report.fail(`Task ${def.id} review/publish`, 'no task state was recorded');
+      else if (task.phase === 'published') {
+        try {
+          const prs = JSON.parse(gh(['pr', 'list', '--head', `${cfg.sandboxRepo.split('/')[0]}:${task.branch}`, '--state', 'open', '--json', 'number,url,headRefName,baseRefName,labels']));
+          ensure(prs.length === 1, `${prs.length} open PRs for ${task.branch}`);
+          ensure(prs[0].headRefName === task.branch, `PR head ${prs[0].headRefName} does not match ${task.branch}`);
+          ensure(prs[0].labels.some((label) => label.name === READY_LABEL), `PR does not have ${READY_LABEL}`);
+          report.pass(`Task ${def.id} review/publish`, `${task.reviewedCommit} -> ${prs[0].url} into ${prs[0].baseRefName}, ${READY_LABEL}`);
+        } catch (error) { report.fail(`Task ${def.id} review/publish`, error.message); }
+      } else report.fail(`Task ${def.id} review/publish`, `ended in ${task.phase}${task.blocked ? ` (${task.blocked.kind})` : ''}`);
+    }
+    const parent = loadState(stateDir).handoffs[`${handoff.commit}:${handoff.path}`];
+    if (parent?.parentPr) report.pass('Parent outcome', `${parent.parentPr.url} (${parent.parentPr.ready ? 'ready' : 'draft'})`);
+    else if (tasks.every((t) => t?.phase === 'published')) {
+      await poll(config, log);
+      const synced = loadState(stateDir).handoffs[`${handoff.commit}:${handoff.path}`];
+      if (synced?.parentPr) report.pass('Parent outcome', `${synced.parentPr.url} (${synced.parentPr.ready ? 'ready' : 'draft'})`);
+      else report.fail('Parent outcome', 'all tasks passed review but Parent PR was not recorded; inspect poll logs');
+    } else report.skip('Parent outcome', 'not all tasks passed review');
+    report.skip('Project build/verification', 'no explicit project verification command is configured in the selected project');
+  } catch (error) {
+    report.fail('Sourced scenario', error.message);
+  } finally {
+    if (args.keep) console.log(`--keep: selected branch ${args.branch} unchanged; scenario branches ${scenarioBranch ?? 'not created'}, workspace ${work}`);
+    else {
+      // Only delete the generated scenario branch; the selected source ref is never pushed or deleted.
+      if (scenarioBranch && existsSync(clone)) {
+        const tasks = loadState(stateDir).tasks;
+        const refs = Object.values(tasks).map((task) => task.branch).filter(Boolean);
+        for (const branch of refs) {
+          try {
+            const prs = JSON.parse(gh(['pr', 'list', '--head', `${cfg.sandboxRepo.split('/')[0]}:${branch}`, '--state', 'open', '--json', 'number,url']));
+            for (const pr of prs) gh(['pr', 'close', pr.url]);
+          } catch (error) { report.fail(`cleanup: close scenario PR ${branch}`, error.message); }
+        }
+        try {
+          const parent = Object.values(loadState(stateDir).handoffs).find((h) => h.commit === sourceCommit)?.parentPr;
+          if (parent?.url) gh(['pr', 'close', parent.url]);
+        } catch (error) { report.fail('cleanup: close scenario Parent PR', error.message); }
+        for (const ws of Object.values(loadState(stateDir).tasks).map((t) => t.workspaceId).filter(Boolean)) {
+          try { run(base.herdrBin, ['workspace', 'close', ws], { env: ownEnv }); } catch (error) { report.fail(`cleanup: workspace ${ws}`, error.message); }
+        }
+        try {
+          for (const line of git('worktree', 'list', '--porcelain').split('\n')) if (line.startsWith('worktree ') && line.slice(9) !== clone) git('worktree', 'remove', '--force', line.slice(9));
+        } catch (error) { report.fail('cleanup: remove task worktrees', error.message); }
+        try {
+          const remote = git('ls-remote', '--heads', 'origin', ...refs, scenarioBranch).split('\n').map((line) => line.split('\t')[1]?.replace('refs/heads/', '')).filter(Boolean);
+          if (remote.length) gitBot('push', 'origin', '--delete', ...remote);
+        } catch (error) { report.fail('cleanup: delete scenario refs', error.message); }
+        try { git('branch', '-D', ...refs, scenarioBranch); } catch (error) { report.fail('cleanup: local scenario branches', error.message); }
+      }
+      if (existsSync(work)) rmSync(work, { recursive: true, force: true });
+    }
+    for (const { name, mock, real } of responses) if (mock) for (const d of diffShapes(MOCK_SAMPLES[mock], real)) report.diff(name, describeDiff(d));
+    for (const { name, mock, real } of responses) if (real) writeFileSync(join(outDir, `${String(++saved).padStart(2, '0')}-${name.replace(/\\W+/g, '-')}.json`), JSON.stringify(real, null, 2));
+    console.log(`\\nReal responses saved in ${outDir}`);
+    process.exitCode = report.summary();
+  }
 }
 
 async function cleanup() {

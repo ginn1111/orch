@@ -7,11 +7,13 @@ import { execFileSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { InboxRefused, InboxUnreachable } from '../src/inbox.js';
-import { CHECK_TASKS, checkPrerequisites, checkSpecText, classifyTimeoutResult, createReporter, diffShapes, describeDiff, evaluateRules, graphSettled, isCaoTabName, judgeStepFiles, judgeStepTab, MOCK_SAMPLES, parseArgs, parseCaoSetting, questionStates, roleOfStep } from '../src/integration-check.js';
+import { CHECK_TASKS, checkPrerequisites, checkSpecText, classifyTimeoutResult, createReporter, diffShapes, describeDiff, evaluateRules, graphSettled, isCaoTabName, judgeStepFiles, judgeStepTab, MOCK_SAMPLES, parseArgs, parseCaoSetting, questionStates, roleOfStep, selectSourcedHandoff, sourcedCollision } from '../src/integration-check.js';
 import { readTaskGraph } from '../src/task-graph.js';
 import { createWorld } from '../testkit/world.js';
+import { createGit } from '../src/git.js';
 
 const script = fileURLToPath(new URL('../bin/integration-check.js', import.meta.url));
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' };
 const cfg = { caoUrl: 'http://cao', botToken: 't', sandboxRepo: 'bot/sandbox' };
 const repoJson = JSON.stringify({ nameWithOwner: 'bot/sandbox', defaultBranchRef: { name: 'main' }, viewerPermission: 'WRITE' });
 const caoSetting = (args) => JSON.stringify({ 'terminal.backend': 'herdr', 'terminal.herdr_session': 'default' }[args[2]]);
@@ -240,9 +242,32 @@ describe('reporter and script', () => {
     assert.deepEqual(lines, ['PASS  a', 'FAIL  b - why', 'SKIP  c - because', 'DIFF  d - x']);
     assert.equal(r.summary(), 1);
   });
+  it('selects only the exact ready commit and rejects history-only/default-branch events', async () => {
+    const world = await createWorld();
+    try {
+      const shaped = world.shape();
+      const git = createGit(world.dirs.repo, {}, {});
+      assert.deepEqual(selectSourcedHandoff(git, shaped, 'main'), { ok: true, commit: shaped, path: 'docs/shaped/auth-refresh.md' });
+      const later = world.commit('shape/auth-refresh', 'AFTER.md', 'after\n');
+      assert.equal(selectSourcedHandoff(git, later, 'main').ok, false);
+      assert.equal(selectSourcedHandoff(git, 'main', 'main').ok, false);
+      const notReady = world.commit('shape/auth-refresh', 'docs/shaped/auth-refresh.md', '---\nslug: auth-refresh\nstatus: draft\ntasks:\n  - id: api\n    title: Token\n    acceptance: [AC-1, AC-2, AC-3]\n---\n\n# Spec\n\n## Acceptance criteria\n\n- **AC-1**: one\n- **AC-2**: two\n- **AC-3**: three\n');
+      assert.equal(selectSourcedHandoff(git, notReady, 'main').ok, false);
+    } finally { await world.close(); }
+  });
+
+  it('refuses both pre-existing task refs and PRs in sourced mode', () => {
+    const branch = 'feat/auth-refresh/api';
+    assert.match(sourcedCollision(branch, [branch], []), /task branch .* already exists/);
+    assert.match(sourcedCollision(branch, [], [{ number: 1 }]), /pre-existing PR/);
+    assert.equal(sourcedCollision(branch, [], []), null);
+  });
+
   it('parses options and rejects unknown ones', () => {
-    assert.deepEqual(parseArgs(['--keep', '--timeout', '5', '--prereqs-only']), { help: false, prereqsOnly: true, keep: true, prompt: true, out: null, timeoutMinutes: 5 });
+    assert.deepEqual(parseArgs(['--keep', '--timeout', '5', '--prereqs-only']), { help: false, prereqsOnly: true, keep: true, prompt: true, out: null, timeoutMinutes: 5, branch: null });
+    assert.deepEqual(parseArgs(['--branch', 'plan/ready']), { help: false, prereqsOnly: false, keep: false, prompt: true, out: null, timeoutMinutes: 120, branch: 'plan/ready' });
     assert.equal(parseArgs([]).timeoutMinutes, 120);
+    assert.throws(() => parseArgs(['--branch']), /--branch needs a branch name/);
     assert.throws(() => parseArgs(['--nope']), /unknown option/);
   });
   it('stops with a clear message before doing anything when prerequisites are missing', () => {
@@ -254,7 +279,7 @@ describe('reporter and script', () => {
       failure = error;
     }
     assert.equal(failure.status, 2);
-    assert.match(failure.stderr, /Prerequisites missing; nothing was started or created/);
+    assert.match(failure.stderr, /Prerequisites missing; .*workflow resources were created/);
     assert.match(failure.stderr, /sandbox repository/);
   });
 });
