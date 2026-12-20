@@ -125,6 +125,7 @@ flowchart LR
 ## Running a spec
 
 1. On a dedicated branch (never `main`), copy `.ginflow/templates/shaped.md` to `docs/shaped/{slug}.md`. Fill in `slug`, the `tasks` (`id`, `title`, `acceptance`, optional `depends_on`) and the acceptance criteria (`**AC-n**`).
+   An agent can do this from your notes with the `gorch-shape` skill (`gorch/skills/gorch-shape`; link it into your agent's skills folder). `node gorch/skills/gorch-shape/check-spec.js docs/shaped/{slug}.md` checks a spec with the reader gorch runs at handoff.
 2. Commit it with `status: shaped`. That commit is the handoff; the branch becomes the Parent Branch.
 3. On the next Poll each Task gets a branch `feat/{slug}/{task_id}`, a worktree `.worktrees/{slug}/{task_id}` and a Herdr workspace labelled `{slug}/{task_id}`. The label never changes.
 4. Follow the Task's status on the workspace's second sidebar line (turn it on with the snippet below). The plugin reports four tokens, once per change: `$state`, `$step` (the running role, or `-`), `$loop` (review loop as `n/max`, or `-`) and `$pr` (the PR URL, or `-`).
