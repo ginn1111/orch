@@ -17,6 +17,9 @@ pub struct Snapshot {
     pub selected: Option<String>,
     #[serde(default)]
     pub points: Vec<Point>,
+    /// PROTOTYPE: poll interval, so the sweep turns once per poll.
+    #[serde(default, rename = "pollSecs")]
+    pub poll_secs: u32,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]

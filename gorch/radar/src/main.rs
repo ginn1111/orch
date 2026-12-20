@@ -5,6 +5,7 @@
 
 mod app;
 mod model;
+mod prototype;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -72,6 +73,7 @@ fn run(
 ) -> io::Result<()> {
     let start = Instant::now();
     let mut app = App::default();
+    app.variant = prototype::initial();
     let mut next = Instant::now();
     loop {
         loop {

@@ -78,12 +78,13 @@ export function startRadar(config, previewTasks) {
     const block = task.blocked ?? task.pendingBlock;
     return {
       key, ring, angle, blocked, phase: task.phase, held: !!task.held,
-      title: current ? detail.title : undefined,
+      // PROTOTYPE: the preview sends every title and limit so the attention strip can show them.
+      title: current ? detail.title : previewTasks ? task.title : undefined,
       step: task.step && {
         agent: task.step.agent, role: task.step.role, attempt: task.step.attempt ?? 1, startedAt: task.step.startedAt,
       },
       loop: task.loop ?? 0,
-      limit: current ? detail.limit : undefined,
+      limit: current ? detail.limit : previewTasks ? 3 : undefined,
       prUrl: task.prUrl,
       deps: (current && detail.deps) || Object.keys(task.depHeads ?? {}),
       branch: task.branch,
@@ -102,7 +103,9 @@ export function startRadar(config, previewTasks) {
     if (!toRenderer.writable) return;
     const status = previewTasks ? 'PREVIEW' : poll ? 'Polling'
       : 'Poll in ' + Math.max(0, Math.ceil((next - Date.now()) / 1000)) + 's';
-    const snapshot = { preview: !!previewTasks, status, message: message(), points: points.map(toPoint) };
+    // PROTOTYPE: pollSecs drives the restyled sweep (one turn per poll).
+    const pollSecs = previewTasks ? 20 : config.pollIntervalSeconds;
+    const snapshot = { preview: !!previewTasks, status, message: message(), pollSecs, points: points.map(toPoint) };
     if (reseed) snapshot.selected = selected;
     reseed = false;
     toRenderer.write(JSON.stringify(snapshot) + '\n');

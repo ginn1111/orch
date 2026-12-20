@@ -21,7 +21,7 @@ use crate::{
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-fn badge(text: &str, color: Color) -> Span<'static> {
+pub(crate) fn badge(text: &str, color: Color) -> Span<'static> {
     Span::styled(
         format!(" {text} "),
         Style::new()
@@ -65,6 +65,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
         return;
     }
+    // PROTOTYPE: variants 1.. replace the whole frame; the switcher floats over every variant.
+    if app.variant > 0 {
+        crate::prototype::draw(f, app);
+        return;
+    }
     let [head, body, msg, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
@@ -78,6 +83,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     inspector_panel(f, app, info);
     message(f, app, msg);
     footer(f, app, foot);
+    crate::prototype::switcher(f, app);
 }
 
 /// Main view and inspector: side by side in wide panes, inspector below in narrow ones.
@@ -160,11 +166,11 @@ pub enum Row {
     Task(usize),
 }
 
-fn spec_of(key: &str) -> &str {
+pub(crate) fn spec_of(key: &str) -> &str {
     key.split('/').next().unwrap_or(key)
 }
 
-fn name_of(key: &str) -> &str {
+pub(crate) fn name_of(key: &str) -> &str {
     key.split_once('/').map_or(key, |(_, name)| name)
 }
 
@@ -194,7 +200,7 @@ pub fn rows(points: &[Point]) -> Vec<Row> {
 }
 
 /// Truncate with an ellipsis or pad with spaces to exactly `w` cells.
-fn fit(s: &str, w: usize) -> String {
+pub(crate) fn fit(s: &str, w: usize) -> String {
     let n = s.chars().count();
     if n <= w {
         format!("{s}{}", " ".repeat(w - n))
@@ -222,7 +228,7 @@ fn scroll_to(scroll: usize, sel: usize, rows: &[Row], height: usize) -> usize {
     scroll.min(rows.len().saturating_sub(height))
 }
 
-fn status_text(p: &Point, epoch_ms: i64) -> (String, u8) {
+pub(crate) fn status_text(p: &Point, epoch_ms: i64) -> (String, u8) {
     if p.phase == "abandoned" {
         return ("abandoned".into(), DIM);
     }

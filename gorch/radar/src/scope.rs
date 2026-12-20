@@ -16,26 +16,26 @@ use ratatui::{
 
 use crate::{model::Point, theme};
 
-type Rgb = (u8, u8, u8);
+pub(crate) type Rgb = (u8, u8, u8);
 
 pub const SWEEP_SECS: f32 = 8.0;
-const BG: Rgb = (10, 12, 14);
+pub(crate) const BG: Rgb = (10, 12, 14);
 /// Radial fill of the disc, centre to rim.
-const DISC_IN: Rgb = (17, 32, 26);
-const DISC_OUT: Rgb = (12, 20, 18);
-const UPPER_HALF: &str = "\u{2580}";
+pub(crate) const DISC_IN: Rgb = (17, 32, 26);
+pub(crate) const DISC_OUT: Rgb = (12, 20, 18);
+pub(crate) const UPPER_HALF: &str = "\u{2580}";
 /// Sweep wedge width: 35 degrees.
-const WEDGE: f32 = 0.61;
+pub(crate) const WEDGE: f32 = 0.61;
 /// Half width of a ring or crosshair line, in pixels.
-const LINE: f32 = 0.32;
-const HALO: f32 = 2.6;
-const SELECT_RING: f32 = 3.3;
+pub(crate) const LINE: f32 = 0.32;
+pub(crate) const HALO: f32 = 2.6;
+pub(crate) const SELECT_RING: f32 = 3.3;
 
-fn rgb(c: Rgb) -> Color {
+pub(crate) fn rgb(c: Rgb) -> Color {
     Color::Rgb(c.0, c.1, c.2)
 }
 
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+pub(crate) fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t.clamp(0.0, 1.0)).round() as u8;
     (f(a.0, b.0), f(a.1, b.1), f(a.2, b.2))
 }
@@ -220,7 +220,7 @@ impl Widget for Scope<'_> {
 }
 
 /// Blend `color` into one pixel of an already drawn half-block cell.
-fn tint(buf: &mut Buffer, area: Rect, x: i32, y: i32, color: Rgb, k: f32) {
+pub(crate) fn tint(buf: &mut Buffer, area: Rect, x: i32, y: i32, color: Rgb, k: f32) {
     if x < 0 || y < 0 || x >= area.width as i32 || y >= 2 * area.height as i32 || k <= 0.0 {
         return;
     }
