@@ -6,12 +6,11 @@
 //!
 //! herdr re-uploads an image to the outer terminal by deleting it first, so an image whose pixels
 //! change every frame blinks. Nothing here is re-uploaded per frame:
-//!   BASE     disc, stage-tinted rings, Spec spokes, rim ticks (z=-3); uploaded when the size changes
-//!   SWEEP+k  FRAMES pre-rendered trail positions (z=-2), uploaded with the base; animating is only
-//!            moving one placement. The arm itself is braille text over it (prototype::arm_braille),
-//!            redrawn every frame at 60 FPS; the soft trail hides its own 3 degree steps.
-//!   ARM+k    "kitty sprite" look only: three glow sprites (dim, mid, bright) uploaded once per cell
-//!            size; the arm is ~60 placements of them along the sweep line, moved every frame with
+//!   BASE     disc, stage-tinted rings, Spec spokes, rim ticks (z=-4); uploaded when the size changes
+//!   SWEEP+k  FRAMES pre-rendered trail positions (z=-3), uploaded with the base; animating is only
+//!            moving one placement. The soft trail hides its own 3 degree steps.
+//!   ARM+k    three glow sprites (dim, mid, bright) uploaded once per cell size; the arm is ~60
+//!            placements of them along the sweep line (z=-2), moved every frame at 60 FPS with
 //!            sub-cell pixel offsets (`X=`, `Y=`), so the arm is graphics yet no image data is sent
 //!   DOTS     the Task dots (z=-1); uploaded when a Task moves, changes stage or the selection
 //!            changes, alternating two ids so the old dots stay up until the new ones land
@@ -62,8 +61,6 @@ pub struct Request {
     /// Sweep angle in radians, maths convention, turning clockwise.
     pub sweep: f32,
     pub dots: Vec<Dot>,
-    /// Draw the arm from kitty sprites (else the caller draws it as braille text).
-    pub sprite_arm: bool,
 }
 
 #[derive(Default)]
@@ -196,7 +193,6 @@ impl Kitty {
         };
         let cell = cell_px();
         let key = (req.disc, req.sectors, cell.0.to_bits(), cell.1.to_bits());
-        let mut wrote = false;
         if self.geometry != Some(key) {
             if self.geometry.is_some() {
                 self.clear_all(out)?;
@@ -209,7 +205,6 @@ impl Kitty {
                 self.last_bytes += send(out, SWEEP + k, None, req.disc, w, h, &sweep(&req, angle, w, h, pw, ph))?;
             }
             self.geometry = Some(key);
-            wrote = true;
         }
         let turn = ((PI / 2.0 - req.sweep) / TAU).rem_euclid(1.0);
         let frame = SWEEP + (turn * FRAMES as f32).round() as u32 % FRAMES;
@@ -219,15 +214,9 @@ impl Kitty {
             }
             place(out, frame, -3, req.disc)?;
             self.sweep_shown = Some(frame);
-            wrote = true;
         }
-        if req.sprite_arm {
-            self.place_arm(out, &req, cell)?;
-            wrote = true;
-        } else if self.sprites.is_some() {
-            self.clear_arm(out)?;
-            wrote = true;
-        }
+        // The arm moves every frame, so every frame flushes.
+        self.place_arm(out, &req, cell)?;
         let mut hasher = DefaultHasher::new();
         req.dots.hash(&mut hasher);
         key.hash(&mut hasher);
@@ -240,12 +229,8 @@ impl Kitty {
                 delete(out, DOTS[1 - slot])?;
             }
             self.dots = Some((sig, slot));
-            wrote = true;
         }
-        if wrote {
-            out.flush()?;
-        }
-        Ok(())
+        out.flush()
     }
 }
 

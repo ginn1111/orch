@@ -2,7 +2,7 @@
 //!
 //! Question: what should the redesigned radar look like? Four views on the one renderer, switched
 //! by `[` / `]` (start one with GORCH_RADAR_VARIANT=0..3). `a` fakes the all-clear state, `s` cycles
-//! the look: kitty (default; the scope is a kitty graphics image under ASCII chrome, see
+//! the look: kitty (default; the scope and its sweep arm are kitty graphics under ASCII chrome, see
 //! prototype_kitty.rs), ASCII, pixel. Start one with GORCH_RADAR_STYLE=kitty|ascii|pixel.
 //!   0 Current              the shipped UI, for comparison
 //!   1 A - Scope + Strip    the design agreed in the grilling: calm radar left, attention strip right
@@ -44,13 +44,12 @@ pub fn initial() -> usize {
         .unwrap_or(1)
 }
 
-pub const LOOKS: [&str; 4] = ["kitty", "kitty sprite", "ASCII", "pixel"];
+pub const LOOKS: [&str; 3] = ["kitty", "ASCII", "pixel"];
 
 pub fn initial_look() -> u8 {
     match std::env::var("GORCH_RADAR_STYLE").as_deref() {
-        Ok("sprite") => 1,
-        Ok("ascii") => 2,
-        Ok("pixel") => 3,
+        Ok("ascii") => 1,
+        Ok("pixel") => 2,
         _ => 0,
     }
 }
@@ -60,19 +59,13 @@ pub fn initial_look() -> u8 {
 /// Index into `LOOKS`, set once per frame from `App::look`; a global is fine for a throwaway prototype.
 static LOOK: AtomicU8 = AtomicU8::new(0);
 
-/// ASCII chrome: the ASCII look and both kitty looks (whose only graphics are the scope images).
+/// ASCII chrome: the ASCII look and the kitty look (whose only graphics are the scope images).
 fn ascii() -> bool {
-    LOOK.load(Ordering::Relaxed) != 3
+    LOOK.load(Ordering::Relaxed) != 2
 }
 
-/// Either kitty look: the scope is images.
 fn kitty() -> bool {
-    LOOK.load(Ordering::Relaxed) <= 1
-}
-
-/// The kitty look whose sweep arm is kitty sprites instead of braille text.
-fn sprite_arm() -> bool {
-    LOOK.load(Ordering::Relaxed) == 1
+    LOOK.load(Ordering::Relaxed) == 0
 }
 
 /// Pick the glyph for the current style.
@@ -690,41 +683,6 @@ fn points_ascii(buf: &mut Buffer, area: Rect, pts: &[Point], placed: &[Placed], 
     }
 }
 
-/// The kitty look's sweep arm: braille dots (2x4 per cell) in the text layer over the trail image,
-/// so the arm moves every frame without sending an image.
-fn arm_braille(buf: &mut Buffer, disc: Rect, cache: &scope::Cache, sweep: f32) {
-    const BIT: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
-    let (w, h) = (disc.width as usize, disc.height as usize);
-    let mut cells = vec![0u8; w * h];
-    let mut reach = vec![0f32; w * h];
-    let (sx, sy) = (sweep.cos(), sweep.sin());
-    // Walk the arm in quarter-dot steps: one dot is 0.5 cell widths by 0.5 half rows.
-    let mut t = 1.2;
-    while t <= cache.rmax - 0.3 {
-        let (x, y) = (cache.cx + t * sx, cache.cy - t * sy);
-        let (dx, dy) = ((x * 2.0).floor(), (y * 2.0).floor());
-        if dx >= 0.0 && dy >= 0.0 {
-            let (col, row) = ((dx / 2.0) as usize, (dy / 4.0) as usize);
-            if col < w && row < h {
-                let i = row * w + col;
-                cells[i] |= BIT[dx as usize % 2][dy as usize % 4];
-                reach[i] = t / cache.rmax;
-            }
-        }
-        t += 0.12;
-    }
-    let (dim, bright) = (xterm(29), (200, 255, 220));
-    for (i, &bits) in cells.iter().enumerate() {
-        if bits == 0 {
-            continue;
-        }
-        let glyph = char::from_u32(0x2800 + bits as u32).unwrap_or(' ');
-        let mut tmp = [0u8; 4];
-        let (x, y) = (disc.x as i32 + (i % w) as i32, disc.y as i32 + (i / w) as i32);
-        put(buf, x, y, glyph.encode_utf8(&mut tmp), mix(dim, bright, 0.35 + 0.65 * reach[i]), true, 0.0);
-    }
-}
-
 /// Spec names just outside the rim, at the middle of each sector.
 fn spec_labels(buf: &mut Buffer, outer: Rect, disc: Rect, rmax: f32, names: &[String]) {
     let n = names.len();
@@ -803,11 +761,7 @@ fn scope2(f: &mut Frame, app: &mut App, pts: &[Point], outer: Rect, labels: &[(u
             sectors: names.len(),
             sweep,
             dots: dots.collect(),
-            sprite_arm: sprite_arm(),
         });
-        if !sprite_arm() {
-            arm_braille(f.buffer_mut(), disc, &app.scope, sweep);
-        }
         if !mini {
             spec_labels(f.buffer_mut(), outer, disc, app.scope.rmax, &names);
         }
