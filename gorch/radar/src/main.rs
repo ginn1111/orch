@@ -4,9 +4,8 @@
 //! lines on fd 3 and events leaving as JSON lines on fd 4.
 
 mod app;
+mod kitty;
 mod model;
-mod prototype;
-mod prototype_kitty;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -34,10 +33,10 @@ use ratatui::{
     DefaultTerminal,
 };
 
-use app::{App, Clock};
+use app::{App, Clock, Look};
 use model::Snapshot;
 
-// PROTOTYPE: 60 FPS so the kitty look's sprite sweep arm moves every frame.
+/// 60 FPS: the kitty look's sweep arm moves every frame.
 const FRAME: Duration = Duration::from_micros(16_667);
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -46,7 +45,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 fn restore() {
-    prototype_kitty::clear(&mut stdout());
+    kitty::clear(&mut stdout());
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     let _ = execute!(stdout(), ratatui::crossterm::cursor::Show);
@@ -76,8 +75,7 @@ fn run(
 ) -> io::Result<()> {
     let start = Instant::now();
     let mut app = App::default();
-    app.variant = prototype::initial();
-    app.look = prototype::initial_look();
+    app.look = Look::from_env();
     let mut next = Instant::now();
     loop {
         loop {
@@ -100,7 +98,7 @@ fn run(
             anim_ms: start.elapsed().as_millis() as u64,
             epoch_ms: epoch,
         };
-        // PROTOTYPE: the kitty look asks for its scope images while drawing; send them after the text.
+        // The kitty look asks for its scope images while drawing; send them after the text.
         app.kitty.req = None;
         terminal.draw(|f| ui::draw(f, &mut app))?;
         app.kitty.flush(&mut stdout().lock())?;

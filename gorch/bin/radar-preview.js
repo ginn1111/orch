@@ -29,7 +29,7 @@ const tasks = samples.map(([key, phase, title, dep], i) => {
   }
   if (phase === 'blocked') task.blocked = { kind: 'decision', summary: 'Retry the failed webhook?' };
   if (phase === 'merged' || phase === 'published') task.prUrl = 'https://example.org/pull/' + (40 + i);
-  // PROTOTYPE: one Task per attention rule, so every variant has something to triage.
+  // One Task per attention rule, so the strip has something to triage.
   if (key === 'search/ranking') task.step.startedAt = new Date(Date.now() - 27 * 60000).toISOString();
   if (key === 'auth/session') task.loop = 3;
   if (key === 'billing/refund') task.held = true;

@@ -40,7 +40,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md). The design is in [P
 
 - **Node.js 20+**. gorch has no npm dependencies.
 - **A Rust toolchain** (stable, with `cargo`) to build the Task radar renderer, which is drawn by Ratatui.
-- **A Nerd Font Mono** in the terminal that runs Herdr, so the radar icons take one cell each.
+- **A Nerd Font Mono** in the terminal that runs Herdr, so the Task board icons take one cell each.
 - **Herdr 0.8.0 or later**, running (`herdr status server` says running). Linux or macOS.
 - **CAO** (`cao-server`), reachable (default `http://localhost:9889`), with its Herdr terminal backend so each agent step opens as a tab in its Task Workspace:
 
@@ -98,7 +98,7 @@ It prints `All prerequisites hold: ...` and exits 0, or one line per missing pie
 
 ## Usage
 
-Preview the interactive radar with twelve sample Tasks using `npm run radar` from the repository root or `herdr plugin pane open --plugin gorch --entrypoint preview` in Herdr. The preview skips configuration, live state and polling. Use the arrows to inspect Tasks and **q** to exit. If the renderer is not built, the command prints the build step (`npm run radar:build`). Set `GINFLOW_RADAR_BIN` to use a binary from another path.
+Preview the interactive radar with twelve sample Tasks using `npm run radar` from the repository root or `herdr plugin pane open --plugin gorch --entrypoint preview` in Herdr. The preview skips configuration, live state and polling. Use the arrow keys to inspect Tasks and **q** to exit. If the renderer is not built, the command prints the build step (`npm run radar:build`). Set `GINFLOW_RADAR_BIN` to use a binary from another path.
 
 ### 1. Start polling
 
@@ -108,11 +108,13 @@ gorch works in **Polls**: one pass that moves every Task as far forward as it ca
 herdr plugin pane open --plugin gorch --entrypoint poller
 ```
 
-The pane opens a live radar, drawn in solid colour with half-block cells. Each point represents one Task. From the outside in, the rings show waiting, implementation, review, published PRs and merged Tasks. Red points pulse while a decision is pending or being applied. They stay on the last observed ring. On startup the radar estimates that ring from the PR when available. An × marks an abandoned Task. A persistent inspector for the selected Task sits beside the radar.
+The pane opens a live radar: a scope on the left and an attention strip on the right (above the scope in a narrow pane). Each point on the scope represents one Task, marked with its stage letter (W, B, R, P, D). From the outside in, the rings show waiting, implementation, review, published PRs and merged Tasks. Red points pulse while a decision is pending or being applied. They stay on the last observed ring. On startup the radar estimates that ring from the PR when available. An x marks an abandoned Task. The sweep arm turns once per poll.
 
-Use the arrows or the mouse wheel to cycle through Tasks by Spec and Task ID, or click a point (or a row of the board) to select it. Clicking the selected Task only selects it. **Enter** focuses the selected workspace if it is still open. **?** toggles help and **q** stops the poller. In a narrow pane the inspector moves below the scope. If the scope is too small to show every Task apart, a Task board replaces it: Tasks grouped by Spec with a stage badge, a five-step progress bar and their status, scrolling to keep the selection visible.
+The strip lists the Tasks that need you, most urgent first: blocked, held, review loop at its limit, then a step running over 20 minutes. When none does, it shows the running steps and the header reads "all clear". Below come the other Tasks and the details of the selected one.
 
-The radar needs a **Nerd Font Mono** font and captures the mouse, so a plain drag no longer selects text in the pane: hold **Shift** (**Option** on macOS in most terminals) while dragging to select text.
+**Up**/**Down** step through the strip, **Left**/**Right** and the mouse wheel cycle through Tasks by Spec and Task ID, and a click on a point or a strip row selects it. Clicking the selected Task only selects it. **Enter** focuses the selected workspace if it is still open. **s** switches the scope look, **?** toggles help and **q** stops the poller. If the scope is too small to show every Task apart, a Task board replaces it: Tasks grouped by Spec with a stage badge, a five-step progress bar and their status, scrolling to keep the selection visible.
+
+The scope is drawn with kitty graphics by default; **s** switches to plain ASCII for terminals without them, and `GORCH_RADAR_STYLE=ascii` starts there. The radar captures the mouse, so a plain drag no longer selects text in the pane: hold **Shift** (**Option** on macOS in most terminals) while dragging to select text.
 
 For a single poll, schedule `herdr plugin action invoke gorch.poll` from a systemd timer or launchd job. The default interval is 90 seconds (`GINFLOW_POLL_INTERVAL`).
 

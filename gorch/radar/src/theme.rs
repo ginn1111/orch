@@ -1,20 +1,13 @@
-//! Colours and Nerd Font Mono icons. Every glyph here is one cell wide.
+//! Colours and icons: Nerd Font Mono glyphs (one cell wide) for the board, ASCII letters for the radar.
 
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::model::Point;
 
-pub const I_RADAR: &str = "\u{f05b}";
-pub const I_LEFT: &str = "\u{f053}";
-pub const I_RIGHT: &str = "\u{f054}";
 pub const I_BOARD: &str = "\u{f0ca}";
 pub const I_SPEC: &str = "\u{f07b}";
-pub const I_INFO: &str = "\u{f05a}";
 pub const I_WARN: &str = "\u{f071}";
 pub const I_ABANDONED: &str = "\u{d7}";
-pub const I_EXPAND: &str = "\u{f065}";
-pub const I_QUIT: &str = "\u{f011}";
-pub const I_CLOCK: &str = "\u{f017}";
 
 pub const RED: u8 = 203;
 pub const DARK_RED: u8 = 124;
@@ -31,6 +24,9 @@ pub const STAGES: [(&str, &str, u8); 6] = [
     ("Done", "\u{f00c}", 84),
     ("Blocked", I_WARN, RED),
 ];
+
+/// ASCII stand-ins for the `STAGES` icons.
+pub const STAGE_LETTERS: [&str; 6] = ["W", "B", "R", "P", "D", "!"];
 
 pub fn xterm(n: u8) -> (u8, u8, u8) {
     match n {
@@ -76,6 +72,17 @@ pub fn icon(p: &Point) -> &'static str {
         I_WARN
     } else {
         STAGES[stage(p)].1
+    }
+}
+
+/// One ASCII character for the Task: its stage letter, `!` when blocked, `x` when abandoned.
+pub fn letter(p: &Point) -> &'static str {
+    if p.phase == "abandoned" {
+        "x"
+    } else if p.blocked {
+        "!"
+    } else {
+        STAGE_LETTERS[stage(p)]
     }
 }
 

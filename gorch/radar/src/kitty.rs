@@ -1,6 +1,4 @@
-//! PROTOTYPE — throwaway, lives on branch `prototype/radar-ui`. NOT production code.
-//!
-//! The "kitty" look: the scope is real images sent with the kitty graphics protocol (herdr forwards
+//! The kitty look: the scope is real images sent with the kitty graphics protocol (herdr forwards
 //! them to the outer terminal), placed under the text layer (negative z) so Spec names and Task
 //! labels stay terminal text on top.
 //!
@@ -42,7 +40,7 @@ const DOTS_CELL: f32 = 16.0;
 const TRAIL: f32 = 1.5;
 
 #[derive(Hash)]
-pub struct Dot {
+pub(crate) struct Dot {
     pub col: u16,
     pub row: u16,
     pub rgb: Rgb,
@@ -50,9 +48,9 @@ pub struct Dot {
     pub selected: bool,
 }
 
-/// What `scope2` wants on screen this frame, in the same units as `scope::Cache`:
+/// What the frame being drawn wants on screen, in the same units as `scope::Cache`:
 /// x in cell widths, y in half rows, both measured from the disc's top left.
-pub struct Request {
+pub(crate) struct Request {
     pub disc: Rect,
     pub cx: f32,
     pub cy: f32,
@@ -64,7 +62,7 @@ pub struct Request {
 }
 
 #[derive(Default)]
-pub struct Kitty {
+pub(crate) struct Kitty {
     /// Set by the frame being drawn; `flush` consumes it.
     pub req: Option<Request>,
     geometry: Option<(Rect, usize, u32, u32)>,
@@ -73,15 +71,14 @@ pub struct Kitty {
     /// Cell size the arm sprites were drawn for, and how many placements each sprite has now.
     sprites: Option<(u32, u32)>,
     arm_counts: [u32; 3],
-    /// Bytes of image data written by the last flush, for measuring.
-    pub last_bytes: usize,
 }
 
 fn cell_px() -> (f32, f32) {
     match ratatui::crossterm::terminal::window_size() {
-        Ok(s) if s.width > 0 && s.height > 0 && s.columns > 0 && s.rows > 0 => {
-            (s.width as f32 / s.columns as f32, s.height as f32 / s.rows as f32)
-        }
+        Ok(s) if s.width > 0 && s.height > 0 && s.columns > 0 && s.rows > 0 => (
+            s.width as f32 / s.columns as f32,
+            s.height as f32 / s.rows as f32,
+        ),
         _ => (10.0, 20.0),
     }
 }
@@ -89,7 +86,12 @@ fn cell_px() -> (f32, f32) {
 /// Image size for `disc` with cells `cell` pixels wide, keeping the terminal's cell aspect.
 fn dims(disc: Rect, (cw, ch): (f32, f32), cell: f32) -> (usize, usize, f32, f32) {
     let (pw, ph) = (cell, cell * ch / cw);
-    ((disc.width as f32 * pw).round() as usize, (disc.height as f32 * ph).round() as usize, pw, ph)
+    (
+        (disc.width as f32 * pw).round() as usize,
+        (disc.height as f32 * ph).round() as usize,
+        pw,
+        ph,
+    )
 }
 
 fn delete(out: &mut impl Write, id: u32) -> io::Result<()> {
@@ -134,7 +136,12 @@ impl Kitty {
 
     /// Re-place every arm sprite along the sweep line. Placement `p` of sprite `k` is replaced in
     /// place; placements past this frame's count are deleted.
-    fn place_arm(&mut self, out: &mut impl Write, req: &Request, (cw, ch): (f32, f32)) -> io::Result<()> {
+    fn place_arm(
+        &mut self,
+        out: &mut impl Write,
+        req: &Request,
+        (cw, ch): (f32, f32),
+    ) -> io::Result<()> {
         let key = (cw.to_bits(), ch.to_bits());
         if self.sprites != Some(key) {
             self.clear_arm(out)?;
@@ -182,8 +189,7 @@ impl Kitty {
         write!(out, "\x1b8")
     }
 
-    pub fn flush(&mut self, out: &mut impl Write) -> io::Result<()> {
-        self.last_bytes = 0;
+    pub(crate) fn flush(&mut self, out: &mut impl Write) -> io::Result<()> {
         let Some(req) = self.req.take() else {
             if self.geometry.is_some() {
                 self.clear_all(out)?;
@@ -198,11 +204,27 @@ impl Kitty {
                 self.clear_all(out)?;
             }
             let (w, h, pw, ph) = dims(req.disc, cell, BASE_CELL);
-            self.last_bytes += send(out, BASE, Some(-4), req.disc, w, h, &base(&req, w, h, pw, ph))?;
+            send(
+                out,
+                BASE,
+                Some(-4),
+                req.disc,
+                w,
+                h,
+                &base(&req, w, h, pw, ph),
+            )?;
             let (w, h, pw, ph) = dims(req.disc, cell, SWEEP_CELL);
             for k in 0..FRAMES {
                 let angle = PI / 2.0 - TAU * k as f32 / FRAMES as f32;
-                self.last_bytes += send(out, SWEEP + k, None, req.disc, w, h, &sweep(&req, angle, w, h, pw, ph))?;
+                send(
+                    out,
+                    SWEEP + k,
+                    None,
+                    req.disc,
+                    w,
+                    h,
+                    &sweep(&req, angle, w, h, pw, ph),
+                )?;
             }
             self.geometry = Some(key);
         }
@@ -224,7 +246,15 @@ impl Kitty {
         if self.dots.map(|(s, _)| s) != Some(sig) {
             let slot = self.dots.map_or(0, |(_, slot)| 1 - slot);
             let (w, h, pw, ph) = dims(req.disc, cell, DOTS_CELL);
-            self.last_bytes += send(out, DOTS[slot], Some(-1), req.disc, w, h, &dots(&req, w, h, pw, ph))?;
+            send(
+                out,
+                DOTS[slot],
+                Some(-1),
+                req.disc,
+                w,
+                h,
+                &dots(&req, w, h, pw, ph),
+            )?;
             if self.dots.is_some() {
                 delete(out, DOTS[1 - slot])?;
             }
@@ -235,7 +265,7 @@ impl Kitty {
 }
 
 /// Delete every image this process placed; called on exit.
-pub fn clear(out: &mut impl Write) {
+pub(crate) fn clear(out: &mut impl Write) {
     let _ = Kitty::default().clear_all(out);
     let _ = out.flush();
 }
@@ -244,18 +274,36 @@ fn b64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         s.push(T[(n >> 18) as usize & 63] as char);
         s.push(T[(n >> 12) as usize & 63] as char);
-        s.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        s.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        s.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        s.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     s
 }
 
 /// Transmit one RGBA image; with `z` also place it over `disc` (`a=T`), else only store it (`a=t`).
 /// The cursor is left where it was.
-fn send(out: &mut impl Write, id: u32, z: Option<i32>, disc: Rect, w: usize, h: usize, rgba: &[u8]) -> io::Result<usize> {
+fn send(
+    out: &mut impl Write,
+    id: u32,
+    z: Option<i32>,
+    disc: Rect,
+    w: usize,
+    h: usize,
+    rgba: &[u8],
+) -> io::Result<()> {
     let mut enc = ZlibEncoder::new(Vec::with_capacity(rgba.len() / 16), Compression::fast());
     enc.write_all(rgba)?;
     let data = b64(&enc.finish()?);
@@ -268,15 +316,17 @@ fn send(out: &mut impl Write, id: u32, z: Option<i32>, disc: Rect, w: usize, h: 
     for (k, chunk) in data.as_bytes().chunks(4096).enumerate() {
         let more = u8::from(k + 1 < n);
         if k == 0 {
-            write!(out, "\x1b_G{action},f=32,o=z,s={w},v={h},i={id},q=2,m={more};")?;
+            write!(
+                out,
+                "\x1b_G{action},f=32,o=z,s={w},v={h},i={id},q=2,m={more};"
+            )?;
         } else {
             write!(out, "\x1b_Gm={more};")?;
         }
         out.write_all(chunk)?;
         out.write_all(b"\x1b\\")?;
     }
-    write!(out, "\x1b8")?;
-    Ok(data.len())
+    write!(out, "\x1b8")
 }
 
 // ---------- painting ----------
@@ -312,10 +362,19 @@ struct Geo {
 
 impl Geo {
     fn new(req: &Request, pw: f32, ph: f32) -> Self {
-        Geo { pw, ph, cx: req.cx, cy: req.cy, unit: 1.0 / pw }
+        Geo {
+            pw,
+            ph,
+            cx: req.cx,
+            cy: req.cy,
+            unit: 1.0 / pw,
+        }
     }
     fn at(&self, px: usize, py: usize) -> (f32, f32) {
-        ((px as f32 + 0.5) / self.pw - self.cx, self.cy - 2.0 * (py as f32 + 0.5) / self.ph)
+        (
+            (px as f32 + 0.5) / self.pw - self.cx,
+            self.cy - 2.0 * (py as f32 + 0.5) / self.ph,
+        )
     }
 }
 
@@ -324,7 +383,9 @@ fn base(req: &Request, w: usize, h: usize, pw: f32, ph: f32) -> Vec<u8> {
     let mut buf = vec![0u8; w * h * 4];
     let (rmax, step) = (req.rmax, req.rmax / 5.0);
     let rim = rmax / g.unit;
-    let rings: Vec<Rgb> = (1..=5).map(|k| mix(xterm(240), xterm(STAGES[5 - k].2), 0.7)).collect();
+    let rings: Vec<Rgb> = (1..=5)
+        .map(|k| mix(xterm(240), xterm(STAGES[5 - k].2), 0.7))
+        .collect();
     let (green, spoke, tick) = (xterm(84), (44, 86, 66), (70, 140, 104));
     let bounds: Vec<(f32, f32)> = (0..req.sectors)
         .map(|s| {
@@ -349,19 +410,35 @@ fn base(req: &Request, w: usize, h: usize, pw: f32, ph: f32) -> Vec<u8> {
             for (i, ring) in rings.iter().enumerate() {
                 let half = if i == 4 { 1.1 } else { 0.55 };
                 let a = stroke((r - (i + 1) as f32 * step).abs() / g.unit, half);
-                c = mix(c, if i == 4 { mix(*ring, green, 0.4) } else { *ring }, a * 0.85);
+                c = mix(
+                    c,
+                    if i == 4 {
+                        mix(*ring, green, 0.4)
+                    } else {
+                        *ring
+                    },
+                    a * 0.85,
+                );
             }
             if r > step * 0.6 {
                 for &(sb, cb) in &bounds {
                     if x * sb + y * cb > 0.0 {
-                        c = mix(c, spoke, stroke((x * cb - y * sb).abs() / g.unit, 0.45) * 0.9);
+                        c = mix(
+                            c,
+                            spoke,
+                            stroke((x * cb - y * sb).abs() / g.unit, 0.45) * 0.9,
+                        );
                     }
                 }
             }
             // Rim ticks: every 5 degrees, longer every 30.
             let t = x.atan2(y).rem_euclid(TAU) / (TAU / 72.0);
             let arc = (t - t.round()).abs() * (TAU / 72.0) * rp;
-            let len = if (t.round() as i32).rem_euclid(6) == 0 { 10.0 } else { 4.0 };
+            let len = if (t.round() as i32).rem_euclid(6) == 0 {
+                10.0
+            } else {
+                4.0
+            };
             if rim - rp < len {
                 c = mix(c, tick, stroke(arc, 0.5) * 0.9);
             }
@@ -385,7 +462,11 @@ fn sprite(d: usize, level: u32) -> Vec<u8> {
             let dist = ((x as f32 + 0.5 - r).powi(2) + (y as f32 + 0.5 - r).powi(2)).sqrt() / r;
             let o = &mut buf[(y * d + x) * 4..][..4];
             over(o, glow, (1.0 - dist).max(0.0).powi(2) * (0.35 + 0.3 * k));
-            over(o, core, (1.0 - dist / 0.32).clamp(0.0, 1.0) * (0.6 + 0.4 * k));
+            over(
+                o,
+                core,
+                (1.0 - dist / 0.32).clamp(0.0, 1.0) * (0.6 + 0.4 * k),
+            );
         }
     }
     buf
@@ -424,12 +505,19 @@ fn dots(req: &Request, w: usize, h: usize, pw: f32, ph: f32) -> Vec<u8> {
         let (pcx, pcy) = ((d.col as f32 + 0.5) * pw, (d.row as f32 + 0.5) * ph);
         let rd = 0.3 * ph;
         let reach = rd * 3.2;
-        let (x0, x1) = ((pcx - reach).max(0.0) as usize, ((pcx + reach) as usize).min(w.saturating_sub(1)));
-        let (y0, y1) = ((pcy - reach).max(0.0) as usize, ((pcy + reach) as usize).min(h.saturating_sub(1)));
+        let (x0, x1) = (
+            (pcx - reach).max(0.0) as usize,
+            ((pcx + reach) as usize).min(w.saturating_sub(1)),
+        );
+        let (y0, y1) = (
+            (pcy - reach).max(0.0) as usize,
+            ((pcy + reach) as usize).min(h.saturating_sub(1)),
+        );
         let core = mix(d.rgb, (255, 255, 255), 0.35);
         for py in y0..=y1 {
             for px in x0..=x1 {
-                let dist = ((px as f32 + 0.5 - pcx).powi(2) + (py as f32 + 0.5 - pcy).powi(2)).sqrt();
+                let dist =
+                    ((px as f32 + 0.5 - pcx).powi(2) + (py as f32 + 0.5 - pcy).powi(2)).sqrt();
                 let o = &mut buf[(py * w + px) * 4..][..4];
                 over(o, d.rgb, (1.0 - dist / reach).max(0.0).powi(2) * 0.5);
                 over(o, d.rgb, stroke(dist, rd));
@@ -438,7 +526,11 @@ fn dots(req: &Request, w: usize, h: usize, pw: f32, ph: f32) -> Vec<u8> {
                     over(o, d.rgb, stroke((dist - rd * 1.7).abs(), 0.7) * 0.8);
                 }
                 if d.selected {
-                    over(o, (240, 240, 240), stroke((dist - rd * 2.3).abs(), 0.8) * 0.95);
+                    over(
+                        o,
+                        (240, 240, 240),
+                        stroke((dist - rd * 2.3).abs(), 0.8) * 0.95,
+                    );
                 }
             }
         }
