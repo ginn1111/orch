@@ -106,7 +106,7 @@ export async function createWorld() {
         HERDR_PLUGIN_STATE_DIR: dirs.state,
         GINFLOW_CAO_URL: cao.url,
         GINFLOW_GITHUB_TOKEN: TOKEN,
-        GINFLOW_SUBMIT_GRACE_MS: '300',
+        GINFLOW_SUBMIT_GRACE_MS: '4000', // a step's POST must settle inside this; only a step the fake holds open (`running`) waits it out. A short grace races the fake's own work (git commits) under a loaded full run
         ...extraEnv,
       };
       return new Promise((resolve, reject) => {
