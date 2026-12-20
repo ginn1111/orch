@@ -7,9 +7,11 @@ use crate::model::Point;
 pub const I_RADAR: &str = "\u{f05b}";
 pub const I_LEFT: &str = "\u{f053}";
 pub const I_RIGHT: &str = "\u{f054}";
+pub const I_BOARD: &str = "\u{f0ca}";
+pub const I_SPEC: &str = "\u{f07b}";
 pub const I_INFO: &str = "\u{f05a}";
 pub const I_WARN: &str = "\u{f071}";
-pub const I_ABANDONED: &str = "\u{f00d}";
+pub const I_ABANDONED: &str = "\u{d7}";
 pub const I_EXPAND: &str = "\u{f065}";
 pub const I_QUIT: &str = "\u{f011}";
 pub const I_CLOCK: &str = "\u{f017}";
@@ -17,11 +19,10 @@ pub const I_CLOCK: &str = "\u{f017}";
 pub const RED: u8 = 203;
 pub const DARK_RED: u8 = 124;
 pub const DIM: u8 = 66;
+pub const RULE: u8 = 240;
+pub const SELECTED_BG: u8 = 238;
 
-/// Per ring from the centre (merged) to the rim (waiting).
-const RING_COLORS: [u8; 5] = [84, 177, 221, 81, 250];
-
-/// (name, icon, colour) from waiting to blocked.
+/// (name, icon, colour) from waiting to merged, then the blocked marker.
 pub const STAGES: [(&str, &str, u8); 6] = [
     ("Wait", "\u{f017}", 250),
     ("Build", "\u{f0ad}", 81),
@@ -63,40 +64,37 @@ pub fn bold(n: u8) -> Style {
     fg(n).add_modifier(Modifier::BOLD)
 }
 
+/// Index into `STAGES` of the Task's lifecycle stage (0 waiting .. 4 merged).
+pub fn stage(p: &Point) -> usize {
+    5 - p.ring.clamp(1, 5) as usize
+}
+
 pub fn icon(p: &Point) -> &'static str {
     if p.phase == "abandoned" {
         I_ABANDONED
     } else if p.blocked {
         I_WARN
     } else {
-        STAGES[5 - p.ring.clamp(1, 5) as usize].1
+        STAGES[stage(p)].1
     }
 }
 
-/// Resting colour of a point. `blink` in 0..=1 drives the red pulse of blocked points.
-pub fn point_color(p: &Point, blink: f32) -> (u8, u8, u8) {
+/// Colour of a Task. Blocked Tasks pulse between two reds on `ms`.
+pub fn tone_rgb(p: &Point, ms: u64) -> (u8, u8, u8) {
     if p.blocked {
+        let t = (ms % 1200) as f32 / 1200.0;
+        let blink = 1.0 - (2.0 * t - 1.0).abs();
         let (a, b) = (xterm(DARK_RED), xterm(RED));
         let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * blink).round() as u8;
         (f(a.0, b.0), f(a.1, b.1), f(a.2, b.2))
     } else if p.phase == "abandoned" {
         xterm(DIM)
     } else {
-        xterm(RING_COLORS[p.ring.clamp(1, 5) as usize - 1])
+        xterm(STAGES[stage(p)].2)
     }
 }
 
-/// Colour of a point in text (badges, list rows), with the blocked pulse on `ms`.
-pub fn point_index(p: &Point, ms: u64) -> u8 {
-    if p.blocked {
-        if ms % 1200 < 600 {
-            RED
-        } else {
-            DARK_RED
-        }
-    } else if p.phase == "abandoned" {
-        DIM
-    } else {
-        RING_COLORS[p.ring.clamp(1, 5) as usize - 1]
-    }
+pub fn tone(p: &Point, ms: u64) -> Color {
+    let (r, g, b) = tone_rgb(p, ms);
+    Color::Rgb(r, g, b)
 }

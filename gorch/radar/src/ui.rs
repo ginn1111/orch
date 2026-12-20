@@ -1,28 +1,32 @@
-//! Frame composition: header, radar scope or Task list, inspector, message line and footer.
+//! Frame composition: header, radar scope (or the Task board when the scope cannot fit every Task),
+//! inspector, message line and footer.
 
 use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, LineGauge, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{
+        Block, BorderType, LineGauge, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+        Wrap,
+    },
     Frame,
 };
 
 use crate::{
     app::App,
-    model::{format_elapsed, parse_iso_ms},
+    model::{format_elapsed, parse_iso_ms, Point},
     scope::{self, Scope},
     theme::*,
 };
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-fn badge(text: &str, color: u8) -> Span<'static> {
+fn badge(text: &str, color: Color) -> Span<'static> {
     Span::styled(
         format!(" {text} "),
         Style::new()
             .fg(c(16))
-            .bg(c(color))
+            .bg(color)
             .add_modifier(Modifier::BOLD),
     )
 }
@@ -69,7 +73,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     ])
     .areas(area);
     header(f, app, head);
-    let (radar, info) = if body.width >= 76 {
+    let (main, info) = split(body);
+    scope_panel(f, app, main);
+    inspector_panel(f, app, info);
+    message(f, app, msg);
+    footer(f, app, foot);
+}
+
+/// Main view and inspector: side by side in wide panes, inspector below in narrow ones.
+fn split(body: Rect) -> (Rect, Rect) {
+    if body.width >= 76 {
         let [a, b] = Layout::horizontal([
             Constraint::Min(10),
             Constraint::Length((body.width * 40 / 100).min(46)),
@@ -83,8 +96,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         ])
         .areas(body);
         (a, b)
-    };
-    scope_panel(f, app, radar);
+    }
+}
+
+fn inspector_panel(f: &mut Frame, app: &App, info: Rect) {
     let n = app.snap.points.len();
     let title = match app.index() {
         Some(i) => format!(" Task {}/{n} ", i + 1),
@@ -102,8 +117,6 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             ..inner
         },
     );
-    message(f, app, msg);
-    footer(f, app, foot);
 }
 
 fn header(f: &mut Frame, app: &App, area: Rect) {
@@ -123,10 +136,10 @@ fn header(f: &mut Frame, app: &App, area: Rect) {
     ];
     let status = &app.snap.status;
     if app.snap.preview {
-        spans.push(badge(&status.to_uppercase(), 221));
+        spans.push(badge(&status.to_uppercase(), c(221)));
     } else if status == "Polling" {
         let frame = SPINNER[(app.clock.anim_ms / 80) as usize % SPINNER.len()];
-        spans.push(badge(&format!("{frame} {status}"), 84));
+        spans.push(badge(&format!("{frame} {status}"), c(84)));
     } else if !status.is_empty() {
         spans.push(Span::styled(format!("{I_CLOCK} {status}"), fg(245)));
     }
@@ -136,6 +149,222 @@ fn header(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+/// One line of the board: a Spec header or a Task (index into the snapshot).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Row {
+    Spec {
+        first: usize,
+        done: usize,
+        total: usize,
+    },
+    Task(usize),
+}
+
+fn spec_of(key: &str) -> &str {
+    key.split('/').next().unwrap_or(key)
+}
+
+fn name_of(key: &str) -> &str {
+    key.split_once('/').map_or(key, |(_, name)| name)
+}
+
+/// Tasks arrive sorted by key, so each Spec is one contiguous run.
+pub fn rows(points: &[Point]) -> Vec<Row> {
+    let mut out = Vec::with_capacity(points.len() + 4);
+    let mut i = 0;
+    while i < points.len() {
+        let spec = spec_of(&points[i].key);
+        let run = points[i..]
+            .iter()
+            .take_while(|p| spec_of(&p.key) == spec)
+            .count();
+        let done = points[i..i + run]
+            .iter()
+            .filter(|p| p.phase == "merged")
+            .count();
+        out.push(Row::Spec {
+            first: i,
+            done,
+            total: run,
+        });
+        out.extend((i..i + run).map(Row::Task));
+        i += run;
+    }
+    out
+}
+
+/// Truncate with an ellipsis or pad with spaces to exactly `w` cells.
+fn fit(s: &str, w: usize) -> String {
+    let n = s.chars().count();
+    if n <= w {
+        format!("{s}{}", " ".repeat(w - n))
+    } else if w == 0 {
+        String::new()
+    } else {
+        let mut t: String = s.chars().take(w - 1).collect();
+        t.push('\u{2026}');
+        t
+    }
+}
+
+/// Keep the selected row visible, bringing its Spec header along when it is the first Task.
+fn scroll_to(scroll: usize, sel: usize, rows: &[Row], height: usize) -> usize {
+    let mut top = sel;
+    if sel > 0 && matches!(rows[sel - 1], Row::Spec { .. }) {
+        top = sel - 1;
+    }
+    let mut scroll = scroll;
+    if top < scroll {
+        scroll = top;
+    } else if sel >= scroll + height {
+        scroll = sel + 1 - height;
+    }
+    scroll.min(rows.len().saturating_sub(height))
+}
+
+fn status_text(p: &Point, epoch_ms: i64) -> (String, u8) {
+    if p.phase == "abandoned" {
+        return ("abandoned".into(), DIM);
+    }
+    if p.blocked {
+        let text = if p.phase == "blocking" {
+            "applying decision"
+        } else {
+            "decision pending"
+        };
+        return (text.into(), RED);
+    }
+    if p.held {
+        return ("held".into(), 214);
+    }
+    let pr = p
+        .pr_url
+        .as_deref()
+        .map(|u| format!("#{}", u.rsplit('/').next().unwrap_or(u)));
+    if p.phase == "merged" {
+        return (
+            format!("merged {}", pr.unwrap_or_default())
+                .trim_end()
+                .into(),
+            245,
+        );
+    }
+    if let Some(step) = &p.step {
+        let elapsed = step
+            .started_at
+            .as_deref()
+            .and_then(parse_iso_ms)
+            .map(|t| format!(" {}", format_elapsed(epoch_ms - t)))
+            .unwrap_or_default();
+        return (format!("{} {}{elapsed}", step.agent, step.role), 252);
+    }
+    if let Some(pr) = pr {
+        return (format!("PR {pr}"), 177);
+    }
+    match p.deps.first() {
+        Some(dep) if p.ring == 5 => (format!("needs {}", name_of(dep)), 245),
+        _ => (p.phase.clone(), 245),
+    }
+}
+
+struct Cols {
+    stage_name: bool,
+    name: usize,
+    status: usize,
+}
+
+fn cols(width: usize) -> Cols {
+    let stage_name = width >= 36;
+    let fixed = if stage_name { 18 } else { 11 };
+    let avail = width.saturating_sub(fixed);
+    let status = if avail >= 40 {
+        (avail * 2 / 5).min(28)
+    } else {
+        0
+    };
+    Cols {
+        stage_name,
+        name: avail - status,
+        status,
+    }
+}
+
+fn table_head(cols: &Cols) -> Line<'static> {
+    let stage = if cols.stage_name {
+        fit("STAGE", 8)
+    } else {
+        " ".into()
+    };
+    let mut text = format!("  {stage} {}  {}", fit("STEPS", 5), fit("TASK", cols.name));
+    if cols.status > 0 {
+        text.push_str(&fit("STATUS", cols.status));
+    }
+    Line::from(Span::styled(text, fg(RULE)))
+}
+
+fn spec_line(slug: &str, done: usize, total: usize, width: usize) -> Line<'static> {
+    let head = format!(" {I_SPEC} {slug} ");
+    let count = format!(" {done}/{total} merged ");
+    let used = head.chars().count() + count.chars().count();
+    let rule = "\u{2500}".repeat(width.saturating_sub(used));
+    Line::from(vec![
+        Span::styled(head, bold(255)),
+        Span::styled(count, fg(245)),
+        Span::styled(rule, fg(RULE)),
+    ])
+}
+
+fn task_line(app: &App, p: &Point, selected: bool, cols: &Cols) -> Line<'static> {
+    let tone = tone(p, app.clock.anim_ms);
+    let abandoned = p.phase == "abandoned";
+    let mut name_style = Style::new().fg(if abandoned { c(DIM) } else { c(252) });
+    if abandoned {
+        name_style = name_style.add_modifier(Modifier::CROSSED_OUT);
+    }
+    if selected {
+        name_style =
+            name_style
+                .add_modifier(Modifier::BOLD)
+                .fg(if abandoned { c(DIM) } else { c(255) });
+    }
+    let mut spans = vec![
+        Span::styled(
+            if selected { "\u{258c} " } else { "  " },
+            Style::new().fg(tone),
+        ),
+        Span::styled(icon(p), Style::new().fg(tone)),
+    ];
+    if cols.stage_name {
+        spans.push(Span::styled(
+            format!(" {}", fit(STAGES[stage(p)].0, 6)),
+            Style::new().fg(tone),
+        ));
+    }
+    let filled = 6 - p.ring.clamp(1, 5) as usize;
+    let on = Style::new().fg(tone);
+    spans.push(Span::raw(" "));
+    spans.push(Span::styled("\u{25b0}".repeat(filled), on));
+    spans.push(Span::styled("\u{25b1}".repeat(5 - filled), fg(RULE)));
+    spans.push(Span::raw("  "));
+    spans.push(Span::styled(fit(name_of(&p.key), cols.name), name_style));
+    if cols.status > 0 {
+        let (text, color) = status_text(p, app.clock.epoch_ms);
+        let style = if p.blocked {
+            Style::new().fg(tone)
+        } else {
+            fg(color)
+        };
+        spans.push(Span::styled(fit(&text, cols.status), style));
+    }
+    let line = Line::from(spans);
+    if selected {
+        line.style(Style::new().bg(c(SELECTED_BG)))
+    } else {
+        line
+    }
+}
+
+/// The radar, or the Task board in its place when the scope is too small to show every Task apart.
 fn scope_panel(f: &mut Frame, app: &mut App, area: Rect) {
     let block = panel(Line::from(Span::styled(
         format!(" {I_RADAR} Radar "),
@@ -143,62 +372,84 @@ fn scope_panel(f: &mut Frame, app: &mut App, area: Rect) {
     )))
     .title_bottom(legend(area.width < 56));
     let inner = block.inner(area);
+    app.scope.resize(inner.width as usize, inner.height as usize);
+    let Some(placed) = scope::place(&app.snap.points, &app.scope) else {
+        board_panel(f, app, area);
+        return;
+    };
     f.render_widget(block, area);
-    let (w, h) = (inner.width as usize, inner.height as usize);
-    app.scope.resize(w, h);
-    let selected = app.index();
-    let placed = scope::place(&app.snap.points, &app.scope);
-    if let Some(placed) = placed {
-        let widget = Scope {
+    f.render_widget(
+        Scope {
             cache: &app.scope,
             points: &app.snap.points,
             placed: &placed,
-            selected,
+            selected: app.index(),
             ms: app.clock.anim_ms,
-        };
-        f.render_widget(widget, inner);
-        for p in &placed {
-            let (x, y) = (inner.x + p.col, inner.y + p.row);
-            app.hits.push((Rect::new(x - 1, y, 3, 1), p.idx));
-        }
-    } else {
-        task_list(f, app, inner);
+        },
+        inner,
+    );
+    for p in &placed {
+        let (x, y) = (inner.x + p.col, inner.y + p.row);
+        app.hits.push((Rect::new(x - 1, y, 3, 1), p.idx));
     }
 }
 
-/// Fallback when the scope cannot show every point: a scrolling list with a highlighted row.
-fn task_list(f: &mut Frame, app: &mut App, area: Rect) {
-    let points = &app.snap.points;
-    let rows = area.height as usize;
-    if rows == 0 || points.is_empty() {
+pub(crate) fn board_panel(f: &mut Frame, app: &mut App, area: Rect) {
+    let block = panel(Line::from(Span::styled(
+        format!(" {I_BOARD} Task board "),
+        bold(255),
+    )))
+    .title_bottom(legend(area.width < 56));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let height = (inner.height as usize).saturating_sub(1);
+    if height == 0 || app.snap.points.is_empty() {
+        let hint = Line::from(Span::styled(" Waiting for a Shaped Spec", fg(245)));
+        f.render_widget(Paragraph::new(hint), inner);
         return;
     }
-    let sel = app.index().unwrap_or(0);
-    let start = sel
-        .saturating_sub(rows / 2)
-        .min(points.len().saturating_sub(rows));
-    let end = (start + rows).min(points.len());
-    let ms = app.clock.anim_ms;
-    let items: Vec<ListItem> = points[start..end]
-        .iter()
-        .map(|p| {
-            let tone = point_index(p, ms);
-            ListItem::new(Line::from(vec![
-                Span::styled(format!("{} ", icon(p)), fg(tone)),
-                Span::styled(p.key.clone(), fg(252)),
-                Span::styled(format!(" {}", p.phase), fg(245)),
-            ]))
-        })
-        .collect();
-    let marker = format!("{I_RIGHT} ");
-    let list = List::new(items)
-        .highlight_symbol(marker.as_str())
-        .highlight_style(Style::new().bg(c(238)).add_modifier(Modifier::BOLD));
-    let mut state = ListState::default().with_selected(Some(sel - start));
-    f.render_stateful_widget(list, area, &mut state);
-    for (i, idx) in (start..end).enumerate() {
-        app.hits
-            .push((Rect::new(area.x, area.y + i as u16, area.width, 1), idx));
+    let rows = rows(&app.snap.points);
+    let sel = app
+        .index()
+        .and_then(|i| rows.iter().position(|r| *r == Row::Task(i)))
+        .unwrap_or(0);
+    app.scroll = scroll_to(app.scroll, sel, &rows, height);
+    let width = inner.width as usize;
+    let cols = cols(width);
+    let end = (app.scroll + height).min(rows.len());
+    let mut lines = vec![table_head(&cols)];
+    for (n, row) in rows[app.scroll..end].iter().enumerate() {
+        match *row {
+            Row::Spec { first, done, total } => lines.push(spec_line(
+                spec_of(&app.snap.points[first].key),
+                done,
+                total,
+                width,
+            )),
+            Row::Task(i) => {
+                let y = inner.y + 1 + n as u16;
+                app.hits.push((Rect::new(inner.x, y, inner.width, 1), i));
+                lines.push(task_line(
+                    app,
+                    &app.snap.points[i],
+                    app.index() == Some(i),
+                    &cols,
+                ));
+            }
+        }
+    }
+    f.render_widget(Paragraph::new(lines), inner);
+    if rows.len() > height {
+        let track = Rect::new(area.right() - 1, inner.y + 1, 1, height as u16);
+        let mut state = ScrollbarState::new(rows.len() - height).position(app.scroll);
+        let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("\u{2502}"))
+            .thumb_symbol("\u{2503}")
+            .style(fg(RULE))
+            .thumb_style(fg(245));
+        f.render_stateful_widget(bar, track, &mut state);
     }
 }
 
@@ -218,16 +469,16 @@ fn inspector(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(Paragraph::new(lines), area);
         return;
     };
-    let tone = point_index(p, app.clock.anim_ms);
+    let tone = tone(p, app.clock.anim_ms);
     let mut first = vec![
-        Span::styled(format!("{} ", icon(p)), fg(tone)),
+        Span::styled(format!("{} ", icon(p)), Style::new().fg(tone)),
         Span::styled(p.key.clone(), bold(255)),
         Span::raw(" "),
         badge(&p.phase.to_uppercase(), tone),
     ];
     if p.held {
         first.push(Span::raw(" "));
-        first.push(badge("HELD", 214));
+        first.push(badge("HELD", c(214)));
     }
     let mut head = vec![Line::from(first)];
     if let Some(title) = &p.title {
@@ -305,9 +556,9 @@ fn inspector(f: &mut Frame, app: &App, area: Rect) {
 fn message(f: &mut Frame, app: &App, area: Rect) {
     let line = if app.help {
         let text = if app.snap.preview {
-            "Arrows or wheel select · click a point selects · q closes preview"
+            "Arrows or wheel select · click a Task selects · q closes preview"
         } else {
-            "Arrows or wheel select · click a point selects · Enter focus workspace · q stops polling"
+            "Arrows or wheel select · click a Task selects · Enter focus workspace · q stops polling"
         };
         Line::from(vec![
             Span::styled(format!(" {I_INFO} "), fg(81)),
@@ -325,7 +576,7 @@ fn message(f: &mut Frame, app: &App, area: Rect) {
         ])
     } else {
         Line::from(Span::styled(
-            " Outer ring to centre: Wait, Build, Review, PR, Done",
+            " Stages: Wait, Build, Review, PR, Done · blocked Tasks pulse red · \u{d7} abandoned",
             fg(245),
         ))
     };

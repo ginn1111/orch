@@ -22,6 +22,7 @@ pub struct Snapshot {
 #[derive(Deserialize, Default, Clone, Debug)]
 pub struct Point {
     pub key: String,
+    /// Lifecycle stage, 5 (waiting) down to 1 (merged).
     #[serde(default)]
     pub ring: u8,
     /// Clockwise from the top, radians.

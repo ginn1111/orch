@@ -27,6 +27,8 @@ pub struct App {
     /// Click regions of the frame currently on screen.
     pub hits: Vec<(Rect, usize)>,
     pub scope: scope::Cache,
+    /// First visible row of the board fallback, kept between frames so the view moves only when it must.
+    pub scroll: usize,
     events: Vec<Event>,
 }
 
