@@ -37,7 +37,8 @@ use ratatui::{
 use app::{App, Clock};
 use model::Snapshot;
 
-const FRAME: Duration = Duration::from_micros(33_333);
+// PROTOTYPE: 60 FPS so the kitty look's braille sweep arm moves every frame.
+const FRAME: Duration = Duration::from_micros(16_667);
 static STOP: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_signal(_: libc::c_int) {

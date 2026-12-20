@@ -7,8 +7,9 @@
 //! herdr re-uploads an image to the outer terminal by deleting it first, so an image whose pixels
 //! change every frame blinks. Nothing here is re-uploaded per frame:
 //!   BASE     disc, stage-tinted rings, Spec spokes, rim ticks (z=-3); uploaded when the size changes
-//!   SWEEP+k  FRAMES pre-rendered sweep positions (z=-2), uploaded with the base; animating is only
-//!            moving one placement from frame to frame
+//!   SWEEP+k  FRAMES pre-rendered trail positions (z=-2), uploaded with the base; animating is only
+//!            moving one placement. The arm itself is braille text over it (prototype::arm_braille),
+//!            redrawn every frame at 60 FPS; the soft trail hides its own 3 degree steps.
 //!   DOTS     the Task dots (z=-1); uploaded when a Task moves, changes stage or the selection
 //!            changes, alternating two ids so the old dots stay up until the new ones land
 //! Images are zlib-compressed RGBA (`f=32,o=z`) scaled by the terminal onto the disc cells (`c=`, `r=`).
@@ -27,10 +28,10 @@ use crate::theme::{xterm, STAGES};
 const BASE: u32 = 7101;
 const DOTS: [u32; 2] = [7102, 7103];
 const SWEEP: u32 = 7200;
-const FRAMES: u32 = 60;
+const FRAMES: u32 = 120;
 /// Pixels per cell width; the terminal scales each image to the real cell size.
 const BASE_CELL: f32 = 16.0;
-const SWEEP_CELL: f32 = 6.0;
+const SWEEP_CELL: f32 = 4.0;
 const DOTS_CELL: f32 = 16.0;
 const TRAIL: f32 = 1.5;
 
@@ -307,13 +308,12 @@ fn base(req: &Request, w: usize, h: usize, pw: f32, ph: f32) -> Vec<u8> {
     buf
 }
 
-/// The arm at `angle` with its fading trail; transparent everywhere else.
+/// The fading trail behind an arm at `angle`; transparent everywhere else.
 fn sweep(req: &Request, angle: f32, w: usize, h: usize, pw: f32, ph: f32) -> Vec<u8> {
     let g = Geo::new(req, pw, ph);
     let mut buf = vec![0u8; w * h * 4];
     let rim = req.rmax / g.unit;
-    let (sx, sy) = (angle.cos(), angle.sin());
-    let (green, bright) = ((60, 255, 140), (200, 255, 220));
+    let green = (60, 255, 140);
     for py in 0..h {
         for px in 0..w {
             let (x, y) = g.at(px, py);
@@ -327,11 +327,6 @@ fn sweep(req: &Request, angle: f32, w: usize, h: usize, pw: f32, ph: f32) -> Vec
             if off < TRAIL {
                 let t = 1.0 - off / TRAIL;
                 over(o, green, t * t * t * 0.16 * (0.35 + 0.65 * rp / rim) * edge);
-            }
-            if x * sx + y * sy > 0.0 {
-                let perp = (x * sy - y * sx).abs() / g.unit;
-                over(o, green, (1.0 - perp / 3.0).max(0.0).powi(2) * 0.2 * edge);
-                over(o, bright, stroke(perp, 0.35) * 0.6 * edge);
             }
         }
     }
