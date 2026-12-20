@@ -32,7 +32,8 @@ pub struct App {
     /// PROTOTYPE: index into `prototype::VARIANTS`, the fake all-clear toggle and the restyled scope cache.
     pub variant: usize,
     pub fake_clear: bool,
-    pub ascii: bool,
+    pub look: u8,
+    pub kitty: crate::prototype_kitty::Kitty,
     pub scope2: crate::prototype::Cache2,
     events: Vec<Event>,
 }
@@ -109,7 +110,7 @@ impl App {
             KeyCode::Char('[') => self.variant = (self.variant + variants - 1) % variants,
             KeyCode::Char(']') => self.variant = (self.variant + 1) % variants,
             KeyCode::Char('a') => self.fake_clear = !self.fake_clear,
-            KeyCode::Char('s') => self.ascii = !self.ascii,
+            KeyCode::Char('s') => self.look = (self.look + 1) % crate::prototype::LOOKS.len() as u8,
             KeyCode::Down if self.variant > 0 => self.strip_step(1),
             KeyCode::Up if self.variant > 0 => self.strip_step(-1),
             KeyCode::Right | KeyCode::Down => self.cycle(1),

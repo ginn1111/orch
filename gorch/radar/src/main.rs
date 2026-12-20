@@ -6,6 +6,7 @@
 mod app;
 mod model;
 mod prototype;
+mod prototype_kitty;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -44,6 +45,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 fn restore() {
+    prototype_kitty::clear(&mut stdout());
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     let _ = execute!(stdout(), ratatui::crossterm::cursor::Show);
@@ -74,7 +76,7 @@ fn run(
     let start = Instant::now();
     let mut app = App::default();
     app.variant = prototype::initial();
-    app.ascii = prototype::initial_ascii();
+    app.look = prototype::initial_look();
     let mut next = Instant::now();
     loop {
         loop {
@@ -84,7 +86,10 @@ fn run(
                 Err(TryRecvError::Empty) => break,
             }
         }
-        if STOP.load(Ordering::Relaxed) {
+        // An orphan (controller killed without closing fd 3, e.g. a sibling still holds it) would
+        // otherwise keep drawing forever; crossterm spins on a hung-up tty.
+        // SAFETY: getppid has no preconditions.
+        if STOP.load(Ordering::Relaxed) || unsafe { libc::getppid() } == 1 {
             return Ok(());
         }
         let epoch = SystemTime::now()
@@ -94,7 +99,10 @@ fn run(
             anim_ms: start.elapsed().as_millis() as u64,
             epoch_ms: epoch,
         };
+        // PROTOTYPE: the kitty look asks for its scope images while drawing; send them after the text.
+        app.kitty.req = None;
         terminal.draw(|f| ui::draw(f, &mut app))?;
+        app.kitty.flush(&mut stdout().lock())?;
 
         next += FRAME;
         let now = Instant::now();

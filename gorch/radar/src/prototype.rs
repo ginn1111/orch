@@ -1,8 +1,9 @@
 //! PROTOTYPE — throwaway, lives on branch `prototype/radar-ui`. NOT production code.
 //!
 //! Question: what should the redesigned radar look like? Four views on the one renderer, switched
-//! by `[` / `]` (start one with GORCH_RADAR_VARIANT=0..3). `a` fakes the all-clear state, `s` flips
-//! between the ASCII style (default) and the truecolor pixel style (GORCH_RADAR_STYLE=pixel).
+//! by `[` / `]` (start one with GORCH_RADAR_VARIANT=0..3). `a` fakes the all-clear state, `s` cycles
+//! the look: kitty (default; the scope is a kitty graphics image under ASCII chrome, see
+//! prototype_kitty.rs), ASCII, pixel. Start one with GORCH_RADAR_STYLE=kitty|ascii|pixel.
 //!   0 Current              the shipped UI, for comparison
 //!   1 A - Scope + Strip    the design agreed in the grilling: calm radar left, attention strip right
 //!   2 B - Triage console   attention cards first, the radar only as a small inset
@@ -12,7 +13,7 @@
 
 use std::cmp::Reverse;
 use std::f32::consts::{PI, TAU};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use ratatui::{
     buffer::Buffer,
@@ -43,17 +44,28 @@ pub fn initial() -> usize {
         .unwrap_or(1)
 }
 
-pub fn initial_ascii() -> bool {
-    std::env::var("GORCH_RADAR_STYLE").map_or(true, |s| s != "pixel")
+pub const LOOKS: [&str; 3] = ["kitty", "ASCII", "pixel"];
+
+pub fn initial_look() -> u8 {
+    match std::env::var("GORCH_RADAR_STYLE").as_deref() {
+        Ok("ascii") => 1,
+        Ok("pixel") => 2,
+        _ => 0,
+    }
 }
 
 // ---------- style switch ----------
 
-/// Set once per frame from `App::ascii`; a global is fine for a throwaway prototype.
-static ASCII: AtomicBool = AtomicBool::new(true);
+/// Index into `LOOKS`, set once per frame from `App::look`; a global is fine for a throwaway prototype.
+static LOOK: AtomicU8 = AtomicU8::new(0);
 
+/// ASCII chrome: the ASCII look and the kitty look (whose only graphics are the scope image).
 fn ascii() -> bool {
-    ASCII.load(Ordering::Relaxed)
+    LOOK.load(Ordering::Relaxed) != 2
+}
+
+fn kitty() -> bool {
+    LOOK.load(Ordering::Relaxed) == 0
 }
 
 /// Pick the glyph for the current style.
@@ -316,7 +328,7 @@ pub fn switcher(f: &mut Frame, app: &App) {
         app.variant + 1,
         VARIANTS.len(),
         if app.fake_clear { "all-clear ON" } else { "fake all-clear" },
-        if app.ascii { "ASCII" } else { "pixel" },
+        LOOKS[app.look as usize],
     );
     let w = (text.chars().count() as u16).min(area.width);
     let r = Rect::new(area.x + (area.width - w) / 2, area.bottom() - 1, w, 1);
@@ -684,7 +696,13 @@ fn spec_labels(buf: &mut Buffer, outer: Rect, disc: Rect, rmax: f32, names: &[St
         let py = cy - (rmax + 1.5) * m.cos();
         let col = disc.x as i32 + px.floor() as i32;
         let row = (disc.y as i32 + (py / 2.0).floor() as i32).clamp(outer.y as i32, outer.bottom() as i32 - 1);
-        let label = if ascii() { format!("<{name}>") } else { format!("{I_SPEC} {name}") };
+        let label = if kitty() {
+            name.to_uppercase()
+        } else if ascii() {
+            format!("<{name}>")
+        } else {
+            format!("{I_SPEC} {name}")
+        };
         let len = label.chars().count() as i32;
         let x = if m.sin() > 0.3 {
             col
@@ -722,7 +740,32 @@ fn scope2(f: &mut Frame, app: &mut App, pts: &[Point], outer: Rect, labels: &[(u
     let ping = (ms % period) as f32 / 700.0;
     let selected = app.index();
     let secs = period as f32 / 1000.0;
-    if ascii() {
+    if kitty() {
+        // The disc cells stay blank: the image shows through under the text layer.
+        let dots = placed.iter().flatten().map(|pl| {
+            let p = &pts[pl.idx];
+            crate::prototype_kitty::Dot {
+                col: pl.col,
+                row: pl.row,
+                // Steady colours: a pulse would force a dots upload every frame.
+                rgb: tone_rgb(p, 600),
+                blocked: p.blocked,
+                selected: Some(pl.idx) == selected,
+            }
+        });
+        app.kitty.req = Some(crate::prototype_kitty::Request {
+            disc,
+            cx: app.scope.cx,
+            cy: app.scope.cy,
+            rmax: app.scope.rmax,
+            sectors: names.len(),
+            sweep,
+            dots: dots.collect(),
+        });
+        if !mini {
+            spec_labels(f.buffer_mut(), outer, disc, app.scope.rmax, &names);
+        }
+    } else if ascii() {
         let buf = f.buffer_mut();
         paint_ascii(buf, disc, &app.scope, names.len(), sweep, ping);
         if !mini {
@@ -738,7 +781,9 @@ fn scope2(f: &mut Frame, app: &mut App, pts: &[Point], outer: Rect, labels: &[(u
     }
     let placed = placed?;
     let buf = f.buffer_mut();
-    if ascii() {
+    // The kitty look draws its Task dots in the overlay image.
+    if kitty() {
+    } else if ascii() {
         points_ascii(buf, disc, pts, &placed, selected, ms, sweep, secs);
     } else {
         points_layer(buf, disc, pts, &placed, selected, ms, sweep, secs);
@@ -762,7 +807,7 @@ fn scope2(f: &mut Frame, app: &mut App, pts: &[Point], outer: Rect, labels: &[(u
 // ---------- entry ----------
 
 pub fn draw(f: &mut Frame, app: &mut App) {
-    ASCII.store(app.ascii, Ordering::Relaxed);
+    LOOK.store(app.look, Ordering::Relaxed);
     let pts = view(&app.snap.points, app.fake_clear);
     match app.variant {
         1 => draw_a(f, app, &pts),
