@@ -10,14 +10,11 @@ use ratatui::{
 use serde_json::{json, Value};
 
 use crate::{
-    app::{App, Clock},
+    app::{App, Clock, Look},
     model::{Event, Snapshot},
-    theme::{I_LEFT, I_RIGHT, RED},
+    theme::RED,
     ui,
 };
-
-const DONE: &str = "\u{f00c}";
-const UPPER_HALF: &str = "\u{2580}";
 
 fn snapshot(points: Vec<Value>) -> Snapshot {
     serde_json::from_value(json!({ "status": "Poll in 42s", "message": "", "points": points }))
@@ -34,6 +31,8 @@ fn app_with(snap: Snapshot) -> App {
     let mut app = App::default();
     app.apply(snap);
     app.take_events();
+    // ASCII so frames never ask for kitty images.
+    app.look = Look::Ascii;
     app.clock = Clock {
         anim_ms: 1234,
         epoch_ms: 1_797_649_445_000 + 192_000,
@@ -42,6 +41,7 @@ fn app_with(snap: Snapshot) -> App {
 }
 
 fn draw(app: &mut App, w: u16, h: u16) -> Buffer {
+    app.kitty.req = None;
     let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
     terminal.draw(|f| ui::draw(f, app)).unwrap();
     terminal.backend().buffer().clone()
@@ -50,10 +50,13 @@ fn draw(app: &mut App, w: u16, h: u16) -> Buffer {
 /// The Task board on its own, as drawn in place of the scope when the scope cannot fit every Task.
 fn draw_board(app: &mut App, w: u16, h: u16) -> Buffer {
     app.hits.clear();
+    let sel = app.index();
+    let pts = std::mem::take(&mut app.snap.points);
     let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
     terminal
-        .draw(|f| ui::board_panel(f, app, f.area()))
+        .draw(|f| ui::board_panel(f, app, &pts, sel, f.area()))
         .unwrap();
+    app.snap.points = pts;
     terminal.backend().buffer().clone()
 }
 
@@ -106,84 +109,68 @@ fn hit(app: &App, idx: usize) -> Rect {
     app.hits.iter().find(|(_, i)| *i == idx).unwrap().0
 }
 
-#[test]
-fn crowded_points_stay_distinct_with_chevrons_on_the_selection() {
-    for (w, h) in [(92, 24), (48, 25), (39, 20)] {
-        let mut app = app_with(snapshot(merged(12)));
-        key(&mut app, KeyCode::Right);
-        let buf = draw(&mut app, w, h);
-        assert!(text(&buf).contains("Radar"), "{w}x{h}");
-        assert_eq!(app.hits.len(), 12, "{w}x{h}");
-        let mut centres = std::collections::HashSet::new();
-        for &(r, _) in &app.hits {
-            assert_eq!(buf[(r.x + 1, r.y)].symbol(), DONE);
-            assert!(centres.insert((r.x, r.y)));
-        }
-        let (sel, _) = app.hits.iter().find(|(_, i)| *i == 1).unwrap();
-        assert_eq!(buf[(sel.x, sel.y)].symbol(), I_RIGHT);
-        assert_eq!(buf[(sel.x + 2, sel.y)].symbol(), I_LEFT);
-        assert!(text(&buf).contains("Task 2/12"), "{w}x{h}");
-    }
+/// A Task's three-cell hit region on the scope (the strip's rows span the whole strip).
+fn scope_hit(app: &App, idx: usize) -> Rect {
+    app.hits
+        .iter()
+        .find(|(r, i)| *i == idx && r.width == 3)
+        .unwrap()
+        .0
+}
+
+fn scope_hits(app: &App) -> Vec<Rect> {
+    app.hits
+        .iter()
+        .filter(|(r, _)| r.width == 3)
+        .map(|&(r, _)| r)
+        .collect()
 }
 
 #[test]
-fn the_scope_is_solid_half_blocks_not_dot_patterns() {
-    let mut app = app_with(snapshot(merged(5)));
-    let buf = draw(&mut app, 92, 24);
-    let (r, _) = app.hits[0];
-    // inside the Radar panel: from the first scope column to the inspector
-    let scope = Rect::new(1, 2, 50, 20);
-    let mut blocks = 0;
-    let mut colours = std::collections::HashSet::new();
-    for y in scope.y..scope.bottom() {
-        for x in scope.x..scope.right() {
-            let cell = &buf[(x, y)];
-            let s = cell.symbol();
-            assert!(
-                !s.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)),
-                "braille at {x},{y}"
-            );
-            if s == UPPER_HALF {
-                blocks += 1;
-                colours.insert(format!("{:?}{:?}", cell.fg, cell.bg));
-            }
+fn crowded_points_stay_distinct_with_brackets_on_the_selection() {
+    for (w, h) in [(120, 30), (100, 24), (92, 32)] {
+        let mut app = app_with(snapshot(merged(12)));
+        key(&mut app, KeyCode::Right);
+        let buf = draw(&mut app, w, h);
+        let hits = scope_hits(&app);
+        assert_eq!(hits.len(), 12, "{w}x{h}");
+        let mut centres = std::collections::HashSet::new();
+        for r in &hits {
+            assert_eq!(buf[(r.x + 1, r.y)].symbol(), "D");
+            assert!(centres.insert((r.x, r.y)));
         }
+        let sel = scope_hit(&app, 1);
+        assert_eq!(buf[(sel.x, sel.y)].symbol(), "[");
+        assert_eq!(buf[(sel.x + 2, sel.y)].symbol(), "]");
+        assert!(text(&buf).contains("a/1"), "{w}x{h}");
     }
-    assert!(blocks > 500, "{blocks}");
-    // rings, disc gradient, crosshair, sweep and halos give many distinct pixel pairs
-    assert!(colours.len() > 40, "{}", colours.len());
-    // a glyph cell takes one background colour from the scope behind it
-    assert!(matches!(
-        buf[(r.x + 1, r.y)].bg,
-        ratatui::style::Color::Rgb(..)
-    ));
 }
 
 #[test]
 fn the_sweep_moves_between_frames() {
     let mut app = app_with(snapshot(merged(3)));
     app.clock.anim_ms = 0;
-    let a = draw(&mut app, 92, 24);
+    let a = draw(&mut app, 120, 30);
     app.clock.anim_ms = 2000;
-    let b = draw(&mut app, 92, 24);
-    let changed = (0..24u16)
-        .flat_map(|y| (0..92u16).map(move |x| (x, y)))
-        .filter(|&(x, y)| a[(x, y)].fg != b[(x, y)].fg || a[(x, y)].bg != b[(x, y)].bg)
+    let b = draw(&mut app, 120, 30);
+    let changed = (0..30u16)
+        .flat_map(|y| (0..120u16).map(move |x| (x, y)))
+        .filter(|&(x, y)| a[(x, y)] != b[(x, y)])
         .count();
-    assert!(changed > 50, "{changed}");
+    assert!(changed > 20, "{changed}");
 }
 
 #[test]
-fn clicking_a_point_or_its_chevron_cells_selects_it() {
+fn clicking_a_point_or_its_bracket_cells_selects_it() {
     let mut app = app_with(snapshot(merged(12)));
-    draw(&mut app, 92, 24);
-    let r = hit(&app, 5);
+    draw(&mut app, 120, 30);
+    let r = scope_hit(&app, 5);
     click(&mut app, r.x + 1, r.y);
     assert_eq!(app.take_events(), vec![Event::Select("a/5".into())]);
-    let r = hit(&app, 7);
+    let r = scope_hit(&app, 7);
     click(&mut app, r.x, r.y);
     assert_eq!(app.take_events(), vec![Event::Select("a/7".into())]);
-    let r = hit(&app, 8);
+    let r = scope_hit(&app, 8);
     click(&mut app, r.x + 2, r.y);
     assert_eq!(app.take_events(), vec![Event::Select("a/8".into())]);
     click(&mut app, r.x + 1, r.y);
@@ -191,10 +178,37 @@ fn clicking_a_point_or_its_chevron_cells_selects_it() {
 }
 
 #[test]
-fn clicks_on_empty_scope_inspector_and_borders_change_nothing() {
+fn clicking_a_strip_row_selects_that_task() {
+    let mut app = app_with(snapshot(mixed()));
+    draw(&mut app, 120, 30);
+    let (r, _) = *app
+        .hits
+        .iter()
+        .find(|(r, i)| *i == 5 && r.width > 3)
+        .unwrap();
+    click(&mut app, r.x + 6, r.y);
+    assert_eq!(
+        app.take_events(),
+        vec![Event::Select("billing/hook".into())]
+    );
+}
+
+#[test]
+fn clicks_on_empty_space_chrome_and_gaps_change_nothing() {
     let mut app = app_with(snapshot(merged(12)));
-    draw(&mut app, 92, 24);
-    for (x, y) in [(2, 3), (1, 1), (0, 5), (80, 5), (91, 23), (60, 2)] {
+    draw(&mut app, 120, 30);
+    // header, strip title, the gap between scope and strip, the scope's outer edge, bottom rows
+    for (x, y) in [
+        (5, 0),
+        (70, 1),
+        (60, 5),
+        (61, 5),
+        (0, 10),
+        (5, 27),
+        (5, 28),
+        (5, 29),
+        (119, 29),
+    ] {
         click(&mut app, x, y);
     }
     assert!(app.take_events().is_empty());
@@ -203,15 +217,29 @@ fn clicks_on_empty_scope_inspector_and_borders_change_nothing() {
 
 #[test]
 fn the_board_replaces_a_scope_too_small_for_every_task() {
-    let mut app = app_with(snapshot(merged(60)));
+    let mut app = app_with(snapshot(merged(400)));
     key(&mut app, KeyCode::Right);
     app.take_events();
-    let buf = draw(&mut app, 30, 14);
+    let buf = draw(&mut app, 60, 30);
     let shown = text(&buf);
-    assert!(shown.contains("Task board") && !shown.contains("Radar"), "{shown}");
-    let sel = hit(&app, 1);
+    assert!(shown.contains("Task board"), "{shown}");
+    assert!(scope_hits(&app).is_empty());
+    let top = shown
+        .lines()
+        .position(|l| l.contains("Task board"))
+        .unwrap() as u16;
+    let on_board = |r: &Rect| r.y > top;
+    let &(sel, _) = app
+        .hits
+        .iter()
+        .find(|(r, i)| *i == 1 && on_board(r))
+        .unwrap();
     assert_eq!(buf[(sel.x, sel.y)].symbol(), "\u{258c}");
-    let &(r, other) = app.hits.iter().find(|(_, i)| *i != 1).unwrap();
+    let &(r, other) = app
+        .hits
+        .iter()
+        .find(|(r, i)| *i != 1 && on_board(r))
+        .unwrap();
     click(&mut app, r.x + 4, r.y);
     assert_eq!(app.take_events(), vec![Event::Select(format!("a/{other}"))]);
 }
@@ -308,29 +336,6 @@ fn abandoned_tasks_are_crossed_out_and_dimmed() {
 }
 
 #[test]
-fn narrow_panes_put_the_inspector_below_the_scope() {
-    let mut app = app_with(snapshot(mixed()));
-    let buf = draw(&mut app, 60, 30);
-    let shown = text(&buf);
-    let board_y = shown.lines().position(|l| l.contains("Radar")).unwrap();
-    let info_y = shown.lines().position(|l| l.contains("Task 1/7")).unwrap();
-    assert!(info_y > board_y);
-    assert_eq!(app.hits.len(), 7);
-    let wide = draw(&mut app, 120, 30);
-    let (board, info) = (
-        text(&wide)
-            .lines()
-            .position(|l| l.contains("Radar"))
-            .unwrap(),
-        text(&wide)
-            .lines()
-            .position(|l| l.contains("Task 1/7"))
-            .unwrap(),
-    );
-    assert_eq!(board, info);
-}
-
-#[test]
 fn clicking_a_row_selects_that_task_and_only_selects() {
     let mut app = app_with(snapshot(mixed()));
     draw_board(&mut app, 120, 24);
@@ -420,21 +425,24 @@ fn tiny_panes_ask_to_expand() {
 
 #[test]
 fn every_size_draws_inside_the_buffer() {
-    let mut app = app_with(snapshot(merged(12)));
+    let mut app = app_with(snapshot(mixed()));
     for (w, h) in [
         (1, 1),
         (24, 9),
         (23, 30),
         (76, 9),
         (75, 40),
+        (99, 30),
+        (100, 9),
+        (100, 12),
         (200, 60),
         (24, 200),
     ] {
         draw(&mut app, w, h);
     }
     let mut empty = app_with(snapshot(vec![]));
-    let buf = draw(&mut empty, 60, 14);
-    assert!(text(&buf).contains("No Tasks yet"));
+    let buf = draw(&mut empty, 60, 24);
+    assert!(text(&buf).contains("all clear"));
 }
 
 #[test]
@@ -503,13 +511,31 @@ fn keys_cycle_focus_and_quit() {
 fn help_replaces_the_message_line() {
     let mut app = app_with(snapshot(merged(2)));
     key(&mut app, KeyCode::Char('?'));
-    assert!(text(&draw(&mut app, 100, 30)).contains("Enter focus workspace"));
+    assert!(text(&draw(&mut app, 120, 30)).contains("Enter focus workspace"));
     app.snap.preview = true;
-    assert!(text(&draw(&mut app, 100, 30)).contains("q closes preview"));
+    assert!(text(&draw(&mut app, 120, 30)).contains("q closes preview"));
 }
 
 #[test]
-fn a_held_blocked_run_shows_badges_summary_and_loop_gauge() {
+fn the_footer_lists_the_keys_and_hides_enter_in_preview() {
+    let mut app = app_with(snapshot(merged(2)));
+    let shown = text(&draw(&mut app, 120, 30));
+    for hint in [
+        "[Up/Dn] strip",
+        "[Lt/Rt] scope",
+        "[Enter] focus",
+        "[s] look",
+        "[?] help",
+        "[q] quit",
+    ] {
+        assert!(shown.contains(hint), "missing {hint}");
+    }
+    app.snap.preview = true;
+    assert!(!text(&draw(&mut app, 120, 30)).contains("[Enter]"));
+}
+
+#[test]
+fn a_blocked_run_shows_its_reason_and_the_selection_details() {
     let snap = snapshot(vec![json!({
         "key": "billing/webhook", "ring": 3, "blocked": true, "phase": "blocked", "held": true,
         "title": "Handle duplicate payments", "loop": 2, "limit": 3, "deps": ["billing/invoice"],
@@ -518,29 +544,117 @@ fn a_held_blocked_run_shows_badges_summary_and_loop_gauge() {
         "block": { "kind": "decision", "summary": "Retry the failed webhook?" },
     })]);
     let mut app = app_with(snap);
-    let buf = draw(&mut app, 100, 30);
+    let buf = draw(&mut app, 120, 30);
     let shown = text(&buf);
     for needle in [
-        "BLOCKED",
-        "HELD",
+        "* 1 need you",
+        "[BLOCKED]",
+        "decision: Retry the failed webhook?",
         "Handle duplicate payments",
-        "Retry the failed webhook?",
         "loop 2/3",
-        "Codex · review #2 · 3m12s",
-        "#42",
-        "billing/invoice",
-        "feat/webhook",
-        "Task 1/1",
+        "deps billing/invoice",
     ] {
         assert!(shown.contains(needle), "missing {needle}");
     }
     let (y, line) = shown
         .lines()
         .enumerate()
-        .find(|(_, l)| l.contains("Retry the"))
+        .find(|(_, l)| l.contains("[BLOCKED]"))
         .unwrap();
-    let x = line[..line.find("Retry the").unwrap()].chars().count() as u16;
+    let x = line.chars().position(|c| c == '[').unwrap() as u16;
     assert_eq!(buf[(x, y as u16)].fg, crate::theme::c(RED));
+}
+
+fn running(key: &str, started: &str, extra: Value) -> Value {
+    let mut t = json!({
+        "key": key, "ring": 4, "phase": "implementing",
+        "step": { "agent": "Codex", "role": "build", "attempt": 1, "startedAt": started },
+    });
+    t.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    t
+}
+
+#[test]
+fn attention_orders_blocked_then_held_then_loop_max_then_stale() {
+    let fresh = "2026-12-19T03:04:05Z";
+    let snap = snapshot(vec![
+        running("a/fine", fresh, json!({})),
+        running("a/stale", "2026-12-19T02:04:05Z", json!({})),
+        running("a/loop", fresh, json!({ "loop": 3, "limit": 3 })),
+        running("a/held", fresh, json!({ "held": true })),
+        running(
+            "a/blocked",
+            fresh,
+            json!({ "blocked": true, "phase": "blocked" }),
+        ),
+        json!({ "key": "a/merged", "ring": 1, "phase": "merged", "held": true }),
+    ]);
+    let mut app = app_with(snap);
+    let q = ui::order(&app.snap.points, app.clock.epoch_ms);
+    assert!(!q.clear);
+    assert_eq!(q.order, vec![4, 3, 2, 1, 0, 5]);
+    assert_eq!(q.head, 4);
+    let shown = text(&draw(&mut app, 120, 30));
+    let at = |k: &str| shown.find(k).unwrap_or_else(|| panic!("missing {k}"));
+    let (b, h, l, s) = (
+        at("[BLOCKED]"),
+        at("[HELD]"),
+        at("[LOOP MAX]"),
+        at("[STALE]"),
+    );
+    assert!(b < h && h < l && l < s, "{shown}");
+}
+
+#[test]
+fn an_all_clear_lists_the_running_steps_longest_first() {
+    let snap = snapshot(vec![
+        running("a/new", "2026-12-19T03:04:05Z", json!({})),
+        running("a/old", "2026-12-19T03:00:05Z", json!({})),
+        task("a/idle", 5, "waiting"),
+    ]);
+    let mut app = app_with(snap);
+    let q = ui::order(&app.snap.points, app.clock.epoch_ms);
+    assert!(q.clear);
+    assert_eq!((q.order, q.head), (vec![1, 0, 2], 2));
+    let shown = text(&draw(&mut app, 120, 30));
+    assert!(
+        shown.contains("OK all clear") && shown.contains("ALL CLEAR"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn up_and_down_follow_the_strip_order_and_left_right_the_scope_order() {
+    let mut app = app_with(snapshot(mixed()));
+    // strip order: the blocked Task first, then the rest by key
+    key(&mut app, KeyCode::Up);
+    assert_eq!(app.selected.as_deref(), Some("billing/hook"));
+    key(&mut app, KeyCode::Down);
+    assert_eq!(app.selected.as_deref(), Some("auth/a-wait"));
+    key(&mut app, KeyCode::Down);
+    assert_eq!(app.selected.as_deref(), Some("auth/b-build"));
+    key(&mut app, KeyCode::Right);
+    assert_eq!(app.selected.as_deref(), Some("auth/c-review"));
+    key(&mut app, KeyCode::Left);
+    assert_eq!(app.selected.as_deref(), Some("auth/b-build"));
+}
+
+#[test]
+fn s_toggles_the_look_and_the_ascii_look_asks_for_no_images() {
+    let mut app = app_with(snapshot(merged(3)));
+    assert_eq!(app.look, Look::Ascii);
+    draw(&mut app, 120, 30);
+    assert!(app.kitty.req.is_none());
+    key(&mut app, KeyCode::Char('s'));
+    assert_eq!(app.look, Look::Kitty);
+    draw(&mut app, 120, 30);
+    assert!(app.kitty.req.is_some());
+    key(&mut app, KeyCode::Char('s'));
+    assert_eq!(app.look, Look::Ascii);
+    draw(&mut app, 120, 30);
+    assert!(app.kitty.req.is_none());
 }
 
 #[test]
@@ -550,7 +664,7 @@ fn errors_use_the_warning_line_and_notices_the_info_line() {
     let mut app = app_with(snap);
     let buf = draw(&mut app, 100, 30);
     let shown = text(&buf);
-    assert!(shown.contains("\u{f071} State unavailable: boom"));
+    assert!(shown.contains("! State unavailable: boom"));
     let (y, line) = shown
         .lines()
         .enumerate()
@@ -559,5 +673,5 @@ fn errors_use_the_warning_line_and_notices_the_info_line() {
     let x = line.chars().position(|c| c == 'S').unwrap() as u16;
     assert_eq!(buf[(x, y as u16)].fg, crate::theme::c(RED));
     app.snap.message = "Sample Task, no live workspace".into();
-    assert!(text(&draw(&mut app, 100, 30)).contains("\u{f05a} Sample Task, no live workspace"));
+    assert!(text(&draw(&mut app, 100, 30)).contains("i Sample Task, no live workspace"));
 }

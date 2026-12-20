@@ -4,6 +4,7 @@
 //! lines on fd 3 and events leaving as JSON lines on fd 4.
 
 mod app;
+mod kitty;
 mod model;
 mod scope;
 #[cfg(test)]
@@ -32,10 +33,11 @@ use ratatui::{
     DefaultTerminal,
 };
 
-use app::{App, Clock};
+use app::{App, Clock, Look};
 use model::Snapshot;
 
-const FRAME: Duration = Duration::from_micros(33_333);
+/// 60 FPS: the kitty look's sweep arm moves every frame.
+const FRAME: Duration = Duration::from_micros(16_667);
 static STOP: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_signal(_: libc::c_int) {
@@ -43,6 +45,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 fn restore() {
+    kitty::clear(&mut stdout());
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     let _ = execute!(stdout(), ratatui::crossterm::cursor::Show);
@@ -72,6 +75,7 @@ fn run(
 ) -> io::Result<()> {
     let start = Instant::now();
     let mut app = App::default();
+    app.look = Look::from_env();
     let mut next = Instant::now();
     loop {
         loop {
@@ -81,7 +85,10 @@ fn run(
                 Err(TryRecvError::Empty) => break,
             }
         }
-        if STOP.load(Ordering::Relaxed) {
+        // An orphan (controller killed without closing fd 3, e.g. a sibling still holds it) would
+        // otherwise keep drawing forever; crossterm spins on a hung-up tty.
+        // SAFETY: getppid has no preconditions.
+        if STOP.load(Ordering::Relaxed) || unsafe { libc::getppid() } == 1 {
             return Ok(());
         }
         let epoch = SystemTime::now()
@@ -91,7 +98,10 @@ fn run(
             anim_ms: start.elapsed().as_millis() as u64,
             epoch_ms: epoch,
         };
+        // The kitty look asks for its scope images while drawing; send them after the text.
+        app.kitty.req = None;
         terminal.draw(|f| ui::draw(f, &mut app))?;
+        app.kitty.flush(&mut stdout().lock())?;
 
         next += FRAME;
         let now = Instant::now();

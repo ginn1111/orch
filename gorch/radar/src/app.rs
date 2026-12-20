@@ -6,9 +6,37 @@ use ratatui::{
 };
 
 use crate::{
-    model::{Event, Point, Snapshot},
-    scope,
+    kitty::Kitty,
+    model::{Event, Snapshot},
+    scope, ui,
 };
+
+/// How the scope is drawn. Chrome is ASCII in both.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// Images over the kitty graphics protocol, under the text layer.
+    #[default]
+    Kitty,
+    /// Characters only, for terminals without kitty graphics.
+    Ascii,
+}
+
+impl Look {
+    /// `GORCH_RADAR_STYLE=ascii|kitty`, kitty when unset or unknown.
+    pub fn from_env() -> Self {
+        match std::env::var("GORCH_RADAR_STYLE").as_deref() {
+            Ok("ascii") => Look::Ascii,
+            _ => Look::Kitty,
+        }
+    }
+
+    fn toggle(&mut self) {
+        *self = match self {
+            Look::Kitty => Look::Ascii,
+            Look::Ascii => Look::Kitty,
+        };
+    }
+}
 
 /// Time sources for one frame, set by the caller so rendering stays deterministic in tests.
 #[derive(Default, Clone, Copy)]
@@ -29,6 +57,8 @@ pub struct App {
     pub scope: scope::Cache,
     /// First visible row of the board fallback, kept between frames so the view moves only when it must.
     pub scroll: usize,
+    pub look: Look,
+    pub kitty: Kitty,
     events: Vec<Event>,
 }
 
@@ -36,10 +66,6 @@ impl App {
     pub fn index(&self) -> Option<usize> {
         let key = self.selected.as_ref()?;
         self.snap.points.iter().position(|p| &p.key == key)
-    }
-
-    pub fn point(&self) -> Option<&Point> {
-        self.snap.points.get(self.index()?)
     }
 
     pub fn take_events(&mut self) -> Vec<Event> {
@@ -81,12 +107,32 @@ impl App {
         self.select_index((at + dir).rem_euclid(n) as usize);
     }
 
+    /// Step through the strip order (attention first) instead of the scope order.
+    fn strip_step(&mut self, dir: isize) {
+        let order = ui::order(&self.snap.points, self.clock.epoch_ms).order;
+        if order.is_empty() {
+            return;
+        }
+        let n = order.len() as isize;
+        let next = match self
+            .index()
+            .and_then(|i| order.iter().position(|&o| o == i))
+        {
+            Some(at) => order[(at as isize + dir).rem_euclid(n) as usize],
+            None => order[0],
+        };
+        self.select_index(next);
+    }
+
     pub fn key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit(),
             KeyCode::Char('q') => self.quit(),
-            KeyCode::Right | KeyCode::Down => self.cycle(1),
-            KeyCode::Left | KeyCode::Up => self.cycle(-1),
+            KeyCode::Char('s') => self.look.toggle(),
+            KeyCode::Down => self.strip_step(1),
+            KeyCode::Up => self.strip_step(-1),
+            KeyCode::Right => self.cycle(1),
+            KeyCode::Left => self.cycle(-1),
             KeyCode::Enter => {
                 if let Some(key) = self.selected.clone() {
                     self.events.push(Event::Focus(key));
