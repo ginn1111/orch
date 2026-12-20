@@ -10,6 +10,9 @@
 //!   SWEEP+k  FRAMES pre-rendered trail positions (z=-2), uploaded with the base; animating is only
 //!            moving one placement. The arm itself is braille text over it (prototype::arm_braille),
 //!            redrawn every frame at 60 FPS; the soft trail hides its own 3 degree steps.
+//!   ARM+k    "kitty sprite" look only: three glow sprites (dim, mid, bright) uploaded once per cell
+//!            size; the arm is ~60 placements of them along the sweep line, moved every frame with
+//!            sub-cell pixel offsets (`X=`, `Y=`), so the arm is graphics yet no image data is sent
 //!   DOTS     the Task dots (z=-1); uploaded when a Task moves, changes stage or the selection
 //!            changes, alternating two ids so the old dots stay up until the new ones land
 //! Images are zlib-compressed RGBA (`f=32,o=z`) scaled by the terminal onto the disc cells (`c=`, `r=`).
@@ -28,6 +31,10 @@ use crate::theme::{xterm, STAGES};
 const BASE: u32 = 7101;
 const DOTS: [u32; 2] = [7102, 7103];
 const SWEEP: u32 = 7200;
+const ARM: u32 = 7400;
+/// Sprite diameter and spacing along the arm, in cell widths.
+const ARM_DIAMETER: f32 = 1.3;
+const ARM_SPACING: f32 = 0.55;
 const FRAMES: u32 = 120;
 /// Pixels per cell width; the terminal scales each image to the real cell size.
 const BASE_CELL: f32 = 16.0;
@@ -55,6 +62,8 @@ pub struct Request {
     /// Sweep angle in radians, maths convention, turning clockwise.
     pub sweep: f32,
     pub dots: Vec<Dot>,
+    /// Draw the arm from kitty sprites (else the caller draws it as braille text).
+    pub sprite_arm: bool,
 }
 
 #[derive(Default)]
@@ -64,6 +73,9 @@ pub struct Kitty {
     geometry: Option<(Rect, usize, u32, u32)>,
     sweep_shown: Option<u32>,
     dots: Option<(u64, usize)>,
+    /// Cell size the arm sprites were drawn for, and how many placements each sprite has now.
+    sprites: Option<(u32, u32)>,
+    arm_counts: [u32; 3],
     /// Bytes of image data written by the last flush, for measuring.
     pub last_bytes: usize,
 }
@@ -107,10 +119,70 @@ impl Kitty {
         for k in 0..FRAMES {
             delete(out, SWEEP + k)?;
         }
+        self.clear_arm(out)?;
         self.geometry = None;
         self.sweep_shown = None;
         self.dots = None;
         Ok(())
+    }
+
+    fn clear_arm(&mut self, out: &mut impl Write) -> io::Result<()> {
+        for k in 0..3 {
+            delete(out, ARM + k)?;
+        }
+        self.sprites = None;
+        self.arm_counts = [0; 3];
+        Ok(())
+    }
+
+    /// Re-place every arm sprite along the sweep line. Placement `p` of sprite `k` is replaced in
+    /// place; placements past this frame's count are deleted.
+    fn place_arm(&mut self, out: &mut impl Write, req: &Request, (cw, ch): (f32, f32)) -> io::Result<()> {
+        let key = (cw.to_bits(), ch.to_bits());
+        if self.sprites != Some(key) {
+            self.clear_arm(out)?;
+            let d = (ARM_DIAMETER * cw).round().max(4.0) as usize;
+            for k in 0..3 {
+                send(out, ARM + k, None, req.disc, d, d, &sprite(d, k))?;
+            }
+            self.sprites = Some(key);
+        }
+        let d = (ARM_DIAMETER * cw).round().max(4.0);
+        let (sx, sy) = (req.sweep.cos(), req.sweep.sin());
+        let mut counts = [0u32; 3];
+        write!(out, "\x1b7")?;
+        let mut t = 1.2;
+        while t <= req.rmax - 0.4 {
+            // Centre in pixels from the disc's top left; scope units are cell widths and half rows.
+            let px = (req.cx + t * sx) * cw - d / 2.0;
+            let py = (req.cy - t * sy) * ch / 2.0 - d / 2.0;
+            t += ARM_SPACING;
+            if px < 0.0 || py < 0.0 {
+                continue;
+            }
+            let (col, row) = ((px / cw) as u16, (py / ch) as u16);
+            if col >= req.disc.width || row >= req.disc.height {
+                continue;
+            }
+            let (ox, oy) = ((px - col as f32 * cw) as u32, (py - row as f32 * ch) as u32);
+            let k = (((t - ARM_SPACING) / req.rmax) * 3.0).min(2.0) as u32;
+            counts[k as usize] += 1;
+            write!(
+                out,
+                "\x1b[{};{}H\x1b_Ga=p,i={},p={},X={ox},Y={oy},z=-2,C=1,q=2\x1b\\",
+                req.disc.y + row + 1,
+                req.disc.x + col + 1,
+                ARM + k,
+                counts[k as usize],
+            )?;
+        }
+        for k in 0..3 {
+            for p in counts[k] + 1..=self.arm_counts[k] {
+                write!(out, "\x1b_Ga=d,d=i,i={},p={p},q=2\x1b\\", ARM + k as u32)?;
+            }
+        }
+        self.arm_counts = counts;
+        write!(out, "\x1b8")
     }
 
     pub fn flush(&mut self, out: &mut impl Write) -> io::Result<()> {
@@ -130,7 +202,7 @@ impl Kitty {
                 self.clear_all(out)?;
             }
             let (w, h, pw, ph) = dims(req.disc, cell, BASE_CELL);
-            self.last_bytes += send(out, BASE, Some(-3), req.disc, w, h, &base(&req, w, h, pw, ph))?;
+            self.last_bytes += send(out, BASE, Some(-4), req.disc, w, h, &base(&req, w, h, pw, ph))?;
             let (w, h, pw, ph) = dims(req.disc, cell, SWEEP_CELL);
             for k in 0..FRAMES {
                 let angle = PI / 2.0 - TAU * k as f32 / FRAMES as f32;
@@ -145,8 +217,15 @@ impl Kitty {
             if let Some(old) = self.sweep_shown {
                 write!(out, "\x1b_Ga=d,d=i,i={old},q=2\x1b\\")?;
             }
-            place(out, frame, -2, req.disc)?;
+            place(out, frame, -3, req.disc)?;
             self.sweep_shown = Some(frame);
+            wrote = true;
+        }
+        if req.sprite_arm {
+            self.place_arm(out, &req, cell)?;
+            wrote = true;
+        } else if self.sprites.is_some() {
+            self.clear_arm(out)?;
             wrote = true;
         }
         let mut hasher = DefaultHasher::new();
@@ -303,6 +382,25 @@ fn base(req: &Request, w: usize, h: usize, pw: f32, ph: f32) -> Vec<u8> {
             }
             c = mix(c, green, stroke(rp, 1.6));
             over(o, c, (rim + 0.5 - rp).clamp(0.0, 1.0));
+        }
+    }
+    buf
+}
+
+/// One arm sprite, `d` pixels square: a hot core in a soft phosphor glow. Level 0 (near the centre)
+/// is dim, 2 (near the rim) brightest.
+fn sprite(d: usize, level: u32) -> Vec<u8> {
+    let mut buf = vec![0u8; d * d * 4];
+    let r = d as f32 / 2.0;
+    let k = level as f32 / 2.0;
+    let glow = mix((30, 150, 80), (90, 255, 150), k);
+    let core = mix((120, 220, 160), (225, 255, 235), k);
+    for y in 0..d {
+        for x in 0..d {
+            let dist = ((x as f32 + 0.5 - r).powi(2) + (y as f32 + 0.5 - r).powi(2)).sqrt() / r;
+            let o = &mut buf[(y * d + x) * 4..][..4];
+            over(o, glow, (1.0 - dist).max(0.0).powi(2) * (0.35 + 0.3 * k));
+            over(o, core, (1.0 - dist / 0.32).clamp(0.0, 1.0) * (0.6 + 0.4 * k));
         }
     }
     buf

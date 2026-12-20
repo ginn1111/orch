@@ -44,12 +44,13 @@ pub fn initial() -> usize {
         .unwrap_or(1)
 }
 
-pub const LOOKS: [&str; 3] = ["kitty", "ASCII", "pixel"];
+pub const LOOKS: [&str; 4] = ["kitty", "kitty sprite", "ASCII", "pixel"];
 
 pub fn initial_look() -> u8 {
     match std::env::var("GORCH_RADAR_STYLE").as_deref() {
-        Ok("ascii") => 1,
-        Ok("pixel") => 2,
+        Ok("sprite") => 1,
+        Ok("ascii") => 2,
+        Ok("pixel") => 3,
         _ => 0,
     }
 }
@@ -59,13 +60,19 @@ pub fn initial_look() -> u8 {
 /// Index into `LOOKS`, set once per frame from `App::look`; a global is fine for a throwaway prototype.
 static LOOK: AtomicU8 = AtomicU8::new(0);
 
-/// ASCII chrome: the ASCII look and the kitty look (whose only graphics are the scope image).
+/// ASCII chrome: the ASCII look and both kitty looks (whose only graphics are the scope images).
 fn ascii() -> bool {
-    LOOK.load(Ordering::Relaxed) != 2
+    LOOK.load(Ordering::Relaxed) != 3
 }
 
+/// Either kitty look: the scope is images.
 fn kitty() -> bool {
-    LOOK.load(Ordering::Relaxed) == 0
+    LOOK.load(Ordering::Relaxed) <= 1
+}
+
+/// The kitty look whose sweep arm is kitty sprites instead of braille text.
+fn sprite_arm() -> bool {
+    LOOK.load(Ordering::Relaxed) == 1
 }
 
 /// Pick the glyph for the current style.
@@ -796,8 +803,11 @@ fn scope2(f: &mut Frame, app: &mut App, pts: &[Point], outer: Rect, labels: &[(u
             sectors: names.len(),
             sweep,
             dots: dots.collect(),
+            sprite_arm: sprite_arm(),
         });
-        arm_braille(f.buffer_mut(), disc, &app.scope, sweep);
+        if !sprite_arm() {
+            arm_braille(f.buffer_mut(), disc, &app.scope, sweep);
+        }
         if !mini {
             spec_labels(f.buffer_mut(), outer, disc, app.scope.rmax, &names);
         }
