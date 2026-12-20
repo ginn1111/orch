@@ -74,6 +74,7 @@ fn run(
     let start = Instant::now();
     let mut app = App::default();
     app.variant = prototype::initial();
+    app.ascii = prototype::initial_ascii();
     let mut next = Instant::now();
     loop {
         loop {

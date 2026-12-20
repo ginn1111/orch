@@ -1,20 +1,22 @@
 //! PROTOTYPE — throwaway, lives on branch `prototype/radar-ui`. NOT production code.
 //!
 //! Question: what should the redesigned radar look like? Four views on the one renderer, switched
-//! by `[` / `]` (start one with GORCH_RADAR_VARIANT=0..3). `a` fakes the all-clear state.
-//!   0 Current            the shipped UI, for comparison
-//!   1 A · Scope + Strip  the design agreed in the grilling: calm radar left, attention strip right
-//!   2 B · Triage console attention cards first, the radar only as a small inset
-//!   3 C · Callout scope  the radar is the hero again; attention Tasks get callouts in the gutters
+//! by `[` / `]` (start one with GORCH_RADAR_VARIANT=0..3). `a` fakes the all-clear state, `s` flips
+//! between the ASCII style (default) and the truecolor pixel style (GORCH_RADAR_STYLE=pixel).
+//!   0 Current              the shipped UI, for comparison
+//!   1 A - Scope + Strip    the design agreed in the grilling: calm radar left, attention strip right
+//!   2 B - Triage console   attention cards first, the radar only as a small inset
+//!   3 C - Callout scope    the radar is the hero again; attention Tasks get callouts in the gutters
 //! Every variant uses the new scope: Spec sectors, stage-tinted rings, a sweep that turns once per poll.
 //! Once a variant wins, rewrite it properly in ui.rs / scope.rs and delete this module.
 
 use std::cmp::Reverse;
 use std::f32::consts::{PI, TAU};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ratatui::{
     buffer::Buffer,
-    layout::{Constraint, Layout, Rect},
+    layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Clear, Paragraph},
@@ -29,7 +31,7 @@ use crate::{
     ui,
 };
 
-pub const VARIANTS: [&str; 4] = ["Current", "A · Scope + Strip", "B · Triage console", "C · Callout scope"];
+pub const VARIANTS: [&str; 4] = ["Current", "A - Scope + Strip", "B - Triage console", "C - Callout scope"];
 const STALE_MS: i64 = 20 * 60_000;
 const SEL_BG: u8 = 236;
 
@@ -39,6 +41,72 @@ pub fn initial() -> usize {
         .and_then(|v| v.parse().ok())
         .filter(|&v: &usize| v < VARIANTS.len())
         .unwrap_or(1)
+}
+
+pub fn initial_ascii() -> bool {
+    std::env::var("GORCH_RADAR_STYLE").map_or(true, |s| s != "pixel")
+}
+
+// ---------- style switch ----------
+
+/// Set once per frame from `App::ascii`; a global is fine for a throwaway prototype.
+static ASCII: AtomicBool = AtomicBool::new(true);
+
+fn ascii() -> bool {
+    ASCII.load(Ordering::Relaxed)
+}
+
+/// Pick the glyph for the current style.
+fn g(pixel: &'static str, ascii_: &'static str) -> &'static str {
+    if ascii() {
+        ascii_
+    } else {
+        pixel
+    }
+}
+
+const ASCII_STAGE: [&str; 6] = ["W", "B", "R", "P", "D", "!"];
+
+fn ico(p: &Point) -> &'static str {
+    if !ascii() {
+        return icon(p);
+    }
+    if p.phase == "abandoned" {
+        "x"
+    } else if p.blocked {
+        "!"
+    } else {
+        ASCII_STAGE[stage(p)]
+    }
+}
+
+fn stage_icon(i: usize) -> &'static str {
+    if ascii() {
+        ASCII_STAGE[i]
+    } else {
+        STAGES[i].1
+    }
+}
+
+fn sep() -> &'static str {
+    g(" \u{b7} ", " - ")
+}
+
+fn fit(s: &str, w: usize) -> String {
+    let out = ui::fit(s, w);
+    if ascii() {
+        out.replace('\u{2026}', "~")
+    } else {
+        out
+    }
+}
+
+fn badge(text: &str, color: Color) -> Span<'static> {
+    if ascii() {
+        Span::styled(format!("[{text}]"), Style::new().fg(color).add_modifier(Modifier::BOLD))
+    } else {
+        ui::badge(text, color)
+    }
 }
 
 // ---------- attention model ----------
@@ -137,15 +205,16 @@ fn step_text(p: &Point) -> String {
 }
 
 fn reason(p: &Point, w: Why, epoch: i64) -> String {
+    let s = sep();
     match w {
         Why::Blocked => p
             .block
             .as_ref()
             .map(|b| if b.kind.is_empty() { b.summary.clone() } else { format!("{}: {}", b.kind, b.summary) })
             .unwrap_or_else(|| "decision pending".into()),
-        Why::Held => format!("held · {}", p.title.clone().unwrap_or_default()),
-        Why::Loop => format!("review loop {}/{} · the next failure escalates", p.loops, p.limit.unwrap_or(0)),
-        Why::Stale => format!("{} · running {}", step_text(p), age(p, epoch)),
+        Why::Held => format!("held{s}{}", p.title.clone().unwrap_or_default()),
+        Why::Loop => format!("review loop {}/{}{s}the next failure escalates", p.loops, p.limit.unwrap_or(0)),
+        Why::Stale => format!("{}{s}running {}", step_text(p), age(p, epoch)),
     }
 }
 
@@ -158,39 +227,45 @@ fn period_ms(app: &App) -> u64 {
 
 fn section(text: String, color: u8, width: usize) -> Line<'static> {
     let used = text.chars().count() + 1;
+    let (lead, rule) = if ascii() { ("-- ", "-") } else { ("", "\u{2500}") };
     Line::from(vec![
+        Span::styled(lead, fg(RULE)),
         Span::styled(text, bold(color)),
         Span::raw(" "),
-        Span::styled("\u{2500}".repeat(width.saturating_sub(used)), fg(RULE)),
+        Span::styled(rule.repeat(width.saturating_sub(used + lead.len())), fg(RULE)),
     ])
 }
 
 fn header(f: &mut Frame, app: &App, pts: &[Point], area: Rect, n: usize, clear: bool) {
-    let mut spans = vec![
-        Span::styled(
-            format!(" {I_RADAR} gorch radar "),
-            Style::new().fg(c(16)).bg(c(84)).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!("  {} Tasks  ", pts.len()), fg(250)),
-    ];
-    if clear {
-        spans.push(Span::styled("\u{2713} all clear", bold(84)));
+    let mut spans = if ascii() {
+        vec![
+            Span::styled(" (o) gorch radar ", bold(84)),
+            Span::styled(format!("| {} Tasks | ", pts.len()), fg(250)),
+        ]
     } else {
-        spans.push(Span::styled(format!("\u{25cf} {n} need you"), bold(RED)));
+        vec![
+            Span::styled(
+                format!(" {I_RADAR} gorch radar "),
+                Style::new().fg(c(16)).bg(c(84)).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  {} Tasks  ", pts.len()), fg(250)),
+        ]
+    };
+    if clear {
+        spans.push(Span::styled(format!("{} all clear", g("\u{2713}", "OK")), bold(84)));
+    } else {
+        spans.push(Span::styled(format!("{} {n} need you", g("\u{25cf}", "*")), bold(RED)));
     }
     let p = period_ms(app);
     let left = (p - app.clock.anim_ms % p).div_ceil(1000);
     let right = if app.snap.preview {
-        format!("PREVIEW · next poll {left}s ")
+        format!("PREVIEW{}next poll {left}s ", sep())
     } else {
         format!("{} ", app.snap.status)
     };
-    let bg = Style::new().bg(c(236));
-    f.render_widget(Paragraph::new(Line::from(spans)).style(bg), area);
-    f.render_widget(
-        Paragraph::new(Line::from(Span::styled(right, fg(245)))).alignment(ratatui::layout::Alignment::Right),
-        area,
-    );
+    let style = if ascii() { Style::new() } else { Style::new().bg(c(236)) };
+    f.render_widget(Paragraph::new(Line::from(spans)).style(style), area);
+    f.render_widget(Paragraph::new(Line::from(Span::styled(right, fg(245)))).alignment(Alignment::Right), area);
 }
 
 fn counts(pts: &[Point]) -> [usize; 6] {
@@ -204,35 +279,44 @@ fn counts(pts: &[Point]) -> [usize; 6] {
 fn count_bar(pts: &[Point]) -> Line<'static> {
     let n = counts(pts);
     let mut spans = vec![Span::raw(" ")];
-    for (i, (name, icon, color)) in STAGES.iter().enumerate() {
+    for (i, (name, _, color)) in STAGES.iter().enumerate() {
         let off = n[i] == 0;
-        spans.push(Span::styled(format!("{icon} "), fg(if off { RULE } else { *color })));
+        spans.push(Span::styled(format!("{} ", stage_icon(i)), if off { fg(RULE) } else { bold(*color) }));
         spans.push(Span::styled(format!("{name} "), fg(if off { RULE } else { 245 })));
         spans.push(Span::styled(format!("{}    ", n[i]), if off { fg(RULE) } else { bold(255) }));
     }
     Line::from(spans)
 }
 
-fn keys(items: &[(&str, &str)]) -> Line<'static> {
+fn keys() -> Line<'static> {
+    let items: &[(&str, &str)] = if ascii() {
+        &[("Up/Dn", "strip"), ("Lt/Rt", "scope"), ("Enter", "focus"), ("a", "fake all-clear"), ("s", "style"), ("q", "quit")]
+    } else {
+        &[("\u{2191}\u{2193}", "strip"), ("\u{2190}\u{2192}", "scope"), ("Enter", "focus"), ("a", "fake all-clear"), ("s", "style"), ("q", "quit")]
+    };
     let mut spans = vec![Span::raw(" ")];
     for (key, label) in items {
-        spans.push(Span::styled(format!(" {key} "), fg(255).bg(c(238))));
-        spans.push(Span::styled(format!(" {label}  "), fg(245)));
+        if ascii() {
+            spans.push(Span::styled(format!("[{key}]"), bold(255)));
+            spans.push(Span::styled(format!(" {label}  "), fg(245)));
+        } else {
+            spans.push(Span::styled(format!(" {key} "), fg(255).bg(c(238))));
+            spans.push(Span::styled(format!(" {label}  "), fg(245)));
+        }
     }
     Line::from(spans)
 }
-
-const KEYS: [(&str, &str); 5] = [("\u{2191}\u{2193}", "strip"), ("\u{2190}\u{2192}", "scope"), ("Enter", "focus"), ("a", "fake all-clear"), ("q", "quit")];
 
 /// The floating variant switcher. Prototype chrome, deliberately loud so it never reads as design.
 pub fn switcher(f: &mut Frame, app: &App) {
     let area = f.area();
     let text = format!(
-        " [ \u{25c0}   {}   {}/{}   \u{25b6} ]   a: {} ",
+        " [<]  {}  {}/{}  [>]   a: {}   s: {} ",
         VARIANTS[app.variant],
         app.variant + 1,
         VARIANTS.len(),
-        if app.fake_clear { "all-clear ON" } else { "fake all-clear" }
+        if app.fake_clear { "all-clear ON" } else { "fake all-clear" },
+        if app.ascii { "ASCII" } else { "pixel" },
     );
     let w = (text.chars().count() as u16).min(area.width);
     let r = Rect::new(area.x + (area.width - w) / 2, area.bottom() - 1, w, 1);
@@ -252,10 +336,10 @@ fn sel_style(line: Line<'static>, selected: bool) -> Line<'static> {
 }
 
 fn marker(selected: bool, t: Color) -> Span<'static> {
-    Span::styled(if selected { "\u{258c} " } else { "  " }, Style::new().fg(t))
+    Span::styled(if selected { g("\u{258c} ", "> ") } else { "  " }, Style::new().fg(t).add_modifier(Modifier::BOLD))
 }
 
-// ---------- the new scope ----------
+// ---------- the new scope, pixel style ----------
 
 /// Static layer of the restyled scope: stage-tinted rings, Spec sector dividers, no crosshair.
 #[derive(Default)]
@@ -377,19 +461,25 @@ fn paint(c: &Cache2, area: Rect, buf: &mut Buffer, sweep: f32, ping: f32) {
     }
 }
 
-/// Write one glyph over a cell, keeping the averaged scope colour behind it.
+/// Write one glyph over a cell. Pixel style keeps the averaged scope colour behind it; ASCII style
+/// leaves the terminal background.
 fn put(buf: &mut Buffer, x: i32, y: i32, s: &str, color: Rgb, bold: bool, darken: f32) {
     let a = *buf.area();
     if x < a.x as i32 || y < a.y as i32 || x >= a.right() as i32 || y >= a.bottom() as i32 {
         return;
     }
     let cell = &mut buf[(x as u16, y as u16)];
-    let under = match (cell.fg, cell.bg) {
-        (Color::Rgb(a, b, c), Color::Rgb(d, e, f)) if cell.symbol() == UPPER_HALF => mix((a, b, c), (d, e, f), 0.5),
-        (_, Color::Rgb(d, e, f)) => (d, e, f),
-        _ => BG,
+    let bg = if ascii() {
+        Color::Reset
+    } else {
+        let under = match (cell.fg, cell.bg) {
+            (Color::Rgb(a, b, c), Color::Rgb(d, e, f)) if cell.symbol() == UPPER_HALF => mix((a, b, c), (d, e, f), 0.5),
+            (_, Color::Rgb(d, e, f)) => (d, e, f),
+            _ => BG,
+        };
+        rgb(mix(under, (0, 0, 0), darken))
     };
-    cell.set_symbol(s).set_fg(rgb(color)).set_bg(rgb(mix(under, (0, 0, 0), darken)));
+    cell.set_symbol(s).set_fg(rgb(color)).set_bg(bg);
     cell.modifier = if bold { Modifier::BOLD } else { Modifier::empty() };
 }
 
@@ -411,22 +501,23 @@ fn specs(pts: &[Point]) -> Vec<String> {
     out
 }
 
+fn glow_of(p: &Point, sweep: f32, period: f32) -> f32 {
+    let maths = PI / 2.0 - p.angle as f32;
+    let since = (maths - sweep).rem_euclid(TAU) / TAU * period;
+    (1.0 - since / 1.2).max(0.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn points_layer(buf: &mut Buffer, area: Rect, pts: &[Point], placed: &[Placed], selected: Option<usize>, ms: u64, sweep: f32, period: f32) {
     let mut order: Vec<&Placed> = placed.iter().collect();
     order.sort_by_key(|p| Some(p.idx) == selected);
-    let glow_of = |p: &Point| {
-        let maths = PI / 2.0 - p.angle as f32;
-        let since = (maths - sweep).rem_euclid(TAU) / TAU * period;
-        (1.0 - since / 1.2).max(0.0)
-    };
     for pl in &order {
         let p = &pts[pl.idx];
         if p.phase == "abandoned" {
             continue;
         }
         let selected = Some(pl.idx) == selected;
-        let glow = glow_of(p);
+        let glow = glow_of(p, sweep, period);
         let t = tone_rgb(p, ms);
         let (pcx, pcy) = (pl.col as f32 + 0.5, pl.row as f32 * 2.0 + 1.0);
         let reach = if selected { SELECT_RING + 1.0 } else { HALO };
@@ -445,13 +536,138 @@ fn points_layer(buf: &mut Buffer, area: Rect, pts: &[Point], placed: &[Placed], 
     }
     for pl in order {
         let p = &pts[pl.idx];
-        let t = mix(tone_rgb(p, ms), (255, 255, 255), 0.5 * glow_of(p));
+        let t = mix(tone_rgb(p, ms), (255, 255, 255), 0.5 * glow_of(p, sweep, period));
         let (x, y) = ((area.x + pl.col) as i32, (area.y + pl.row) as i32);
         if Some(pl.idx) == selected {
             put(buf, x - 1, y, I_RIGHT, (255, 255, 255), true, 0.0);
             put(buf, x + 1, y, I_LEFT, (255, 255, 255), true, 0.0);
         }
         put(buf, x, y, icon(p), t, true, 0.0);
+    }
+}
+
+// ---------- the new scope, ASCII style ----------
+
+/// Half of a square pixel's extent along the unit normal (nx, ny), slightly thinned: a line covers
+/// the pixel when its distance from the pixel centre is within this.
+fn half_extent(nx: f32, ny: f32) -> f32 {
+    0.42 * (nx.abs() + ny.abs())
+}
+
+/// Each cell holds two square pixels, top and bottom. `'` lights the top one, `.` the bottom one,
+/// `:` (or `|` on a near vertical stroke) both: twice the vertical resolution of plain line glyphs.
+fn pix_char(top: bool, bottom: bool, vertical: bool) -> Option<&'static str> {
+    match (top, bottom) {
+        (true, true) => Some(if vertical { "|" } else { ":" }),
+        (true, false) => Some("'"),
+        (false, true) => Some("."),
+        (false, false) => None,
+    }
+}
+
+/// The scope in plain ASCII on the terminal background: rings drawn with `.` `'` `:` at half-row
+/// resolution and tinted by stage, dim Spec spokes, a bright arm with a `:` / `.` trail, Tasks as
+/// stage letters.
+fn paint_ascii(buf: &mut Buffer, disc: Rect, cache: &scope::Cache, sectors: usize, sweep: f32, ping: f32) {
+    let (cx, cy, rmax) = (cache.cx, cache.cy, cache.rmax);
+    let step = rmax / 5.0;
+    let rings: Vec<Rgb> = (1..=5).map(|k| mix(xterm(240), xterm(STAGES[5 - k].2), 0.6)).collect();
+    let spoke = xterm(238);
+    let (green, bright, dark) = (xterm(84), xterm(157), xterm(22));
+    let (sw_x, sw_y) = (sweep.cos(), sweep.sin());
+    let arm_ext = half_extent(sw_y, sw_x);
+    let arm_vertical = sw_x.abs() < 0.4;
+    let bounds: Vec<(f32, f32)> = (0..sectors)
+        .map(|s| {
+            let b = TAU * s as f32 / sectors as f32;
+            (b.sin(), b.cos())
+        })
+        .collect();
+    // Which strokes light the pixel centred at (x, y): ring index (1..=5), spoke, arm.
+    let ring_at = |x: f32, y: f32| -> Option<usize> {
+        let r = (x * x + y * y).sqrt();
+        let k = (r / step).round();
+        let (ux, uy) = (x / r.max(0.01), y / r.max(0.01));
+        ((1.0..=5.0).contains(&k) && (r - k * step).abs() <= half_extent(ux, uy)).then_some(k as usize)
+    };
+    let spoke_at = |x: f32, y: f32| -> bool {
+        let r = (x * x + y * y).sqrt();
+        sectors > 1
+            && r > step * 0.7
+            && r < rmax - 0.5
+            && bounds.iter().any(|&(sb, cb)| x * sb + y * cb > 0.0 && (x * cb - y * sb).abs() <= half_extent(cb, sb))
+    };
+    let arm_at = |x: f32, y: f32| -> bool {
+        let r = (x * x + y * y).sqrt();
+        r >= 1.1 && r <= rmax && x * sw_x + y * sw_y > 0.0 && (x * sw_y - y * sw_x).abs() <= arm_ext
+    };
+    for row in 0..disc.height {
+        for col in 0..disc.width {
+            let cell = &mut buf[(disc.x + col, disc.y + row)];
+            cell.reset();
+            let x = col as f32 + 0.5 - cx;
+            let (yt, yb) = (cy - (2.0 * row as f32 + 0.5), cy - (2.0 * row as f32 + 1.5));
+            let y = (yt + yb) / 2.0;
+            let r = (x * x + y * y).sqrt();
+            if r > rmax + 1.5 {
+                continue;
+            }
+            let a = y.atan2(x);
+            let mut sym: Option<(&str, Rgb, bool)> = None;
+            let (rt, rb) = (ring_at(x, yt), ring_at(x, yb));
+            if r < 1.1 {
+                sym = Some(("+", green, true));
+            } else if let Some(k) = rt.or(rb) {
+                let vertical = (x / r).abs() > 0.85;
+                let ping_k = if ping < 1.0 { (1.0 - (r - ping * rmax).abs() / 2.0).max(0.0) * (1.0 - ping) } else { 0.0 };
+                let s = pix_char(rt.is_some(), rb.is_some(), vertical).unwrap_or(".");
+                sym = Some((s, mix(rings[k - 1], bright, ping_k), k == 5));
+            } else if let Some(s) = pix_char(spoke_at(x, yt), spoke_at(x, yb), false) {
+                sym = Some((s, spoke, false));
+            }
+            if r <= rmax && r >= 1.1 {
+                let off = (a - sweep).rem_euclid(TAU);
+                if let Some(s) = pix_char(arm_at(x, yt), arm_at(x, yb), arm_vertical) {
+                    sym = Some((s, bright, true));
+                } else if off < WEDGE {
+                    // A light trail: rings pick up green, open space gets a sparse dither of dots.
+                    let t = 1.0 - off / WEDGE;
+                    let dither = (row + col) % 2 == 0;
+                    sym = match sym {
+                        Some((s, col, b)) => Some((s, mix(col, green, t * 0.7), b)),
+                        None if t > 0.8 => Some((":", mix(dark, green, t * 0.7), false)),
+                        None if t > 0.4 && dither => Some((".", mix(dark, green, t * 0.6), false)),
+                        None => None,
+                    };
+                }
+            }
+            if let Some((s, col, b)) = sym {
+                cell.set_symbol(s).set_fg(rgb(col));
+                if b {
+                    cell.modifier = Modifier::BOLD;
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn points_ascii(buf: &mut Buffer, area: Rect, pts: &[Point], placed: &[Placed], selected: Option<usize>, ms: u64, sweep: f32, period: f32) {
+    let mut order: Vec<&Placed> = placed.iter().collect();
+    order.sort_by_key(|p| Some(p.idx) == selected);
+    for pl in order {
+        let p = &pts[pl.idx];
+        let (x, y) = ((area.x + pl.col) as i32, (area.y + pl.row) as i32);
+        let t = mix(tone_rgb(p, ms), (255, 255, 255), 0.6 * glow_of(p, sweep, period));
+        if Some(pl.idx) == selected {
+            put(buf, x - 1, y, "[", (255, 255, 255), true, 0.0);
+            put(buf, x + 1, y, "]", (255, 255, 255), true, 0.0);
+        } else {
+            // Clear a cell either side so the letter never merges with a ring.
+            put(buf, x - 1, y, " ", t, false, 0.0);
+            put(buf, x + 1, y, " ", t, false, 0.0);
+        }
+        put(buf, x, y, ico(p), t, true, 0.0);
     }
 }
 
@@ -468,7 +684,7 @@ fn spec_labels(buf: &mut Buffer, outer: Rect, disc: Rect, rmax: f32, names: &[St
         let py = cy - (rmax + 1.5) * m.cos();
         let col = disc.x as i32 + px.floor() as i32;
         let row = (disc.y as i32 + (py / 2.0).floor() as i32).clamp(outer.y as i32, outer.bottom() as i32 - 1);
-        let label = format!("{I_SPEC} {name}");
+        let label = if ascii() { format!("<{name}>") } else { format!("{I_SPEC} {name}") };
         let len = label.chars().count() as i32;
         let x = if m.sin() > 0.3 {
             col
@@ -500,19 +716,33 @@ fn scope2(f: &mut Frame, app: &mut App, pts: &[Point], outer: Rect, labels: &[(u
         return None;
     }
     let names = specs(pts);
-    app.scope2.resize(disc.width as usize, disc.height as usize, names.len());
     let period = period_ms(app);
     let ms = app.clock.anim_ms;
     let sweep = PI / 2.0 - (ms % period) as f32 / period as f32 * TAU;
     let ping = (ms % period) as f32 / 700.0;
     let selected = app.index();
-    let buf = f.buffer_mut();
-    paint(&app.scope2, disc, buf, sweep, ping);
-    if !mini {
-        spec_labels(buf, outer, disc, app.scope2.rmax, &names);
+    let secs = period as f32 / 1000.0;
+    if ascii() {
+        let buf = f.buffer_mut();
+        paint_ascii(buf, disc, &app.scope, names.len(), sweep, ping);
+        if !mini {
+            spec_labels(buf, outer, disc, app.scope.rmax, &names);
+        }
+    } else {
+        app.scope2.resize(disc.width as usize, disc.height as usize, names.len());
+        let buf = f.buffer_mut();
+        paint(&app.scope2, disc, buf, sweep, ping);
+        if !mini {
+            spec_labels(buf, outer, disc, app.scope2.rmax, &names);
+        }
     }
     let placed = placed?;
-    points_layer(buf, disc, pts, &placed, selected, ms, sweep, period as f32 / 1000.0);
+    let buf = f.buffer_mut();
+    if ascii() {
+        points_ascii(buf, disc, pts, &placed, selected, ms, sweep, secs);
+    } else {
+        points_layer(buf, disc, pts, &placed, selected, ms, sweep, secs);
+    }
     for &(idx, color) in labels {
         let Some(pl) = placed.iter().find(|p| p.idx == idx) else { continue };
         let name = format!(" {} ", ui::name_of(&pts[idx].key));
@@ -532,6 +762,7 @@ fn scope2(f: &mut Frame, app: &mut App, pts: &[Point], outer: Rect, labels: &[(u
 // ---------- entry ----------
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    ASCII.store(app.ascii, Ordering::Relaxed);
     let pts = view(&app.snap.points, app.fake_clear);
     match app.variant {
         1 => draw_a(f, app, &pts),
@@ -571,22 +802,22 @@ fn head_item(p: &Point, w: Option<Why>, selected: bool, width: usize, ms: u64, e
         None => (p.step.as_ref().map(|s| s.role.to_uppercase()).unwrap_or_default(), t),
     };
     let a = age(p, epoch);
+    let tag = if ascii() { format!("[{tag}]") } else { tag };
     let right = if a.is_empty() || w.is_some_and(|w| w != Why::Stale) { format!(" {tag} ") } else { format!(" {tag} {a} ") };
     let key_w = width.saturating_sub(4 + right.chars().count());
     let l1 = Line::from(vec![
         marker(selected, t),
-        Span::styled(format!("{} ", icon(p)), Style::new().fg(t)),
-        Span::styled(ui::fit(&p.key, key_w), bold(if selected { 255 } else { 252 })),
+        Span::styled(format!("{} ", ico(p)), Style::new().fg(t).add_modifier(Modifier::BOLD)),
+        Span::styled(fit(&p.key, key_w), bold(if selected { 255 } else { 252 })),
         Span::styled(right, Style::new().fg(tag_c).add_modifier(Modifier::BOLD)),
     ]);
     let text = match w {
-        None => format!("{} · {}", step_text(p), p.title.clone().unwrap_or_default()),
+        None => format!("{}{}{}", step_text(p), sep(), p.title.clone().unwrap_or_default()),
         Some(w) => reason(p, w, epoch),
     };
     let l2 = Line::from(vec![
-        marker(selected, t),
-        Span::raw("  "),
-        Span::styled(ui::fit(&text, width.saturating_sub(4)), fg(if w == Some(Why::Blocked) { 210 } else { 245 })),
+        Span::raw("    "),
+        Span::styled(fit(&text, width.saturating_sub(4)), fg(if w == Some(Why::Blocked) { 210 } else { 245 })),
     ]);
     vec![sel_style(l1, selected), sel_style(l2, selected)]
 }
@@ -597,9 +828,9 @@ fn other_line(p: &Point, selected: bool, width: usize, ms: u64) -> Line<'static>
     sel_style(
         Line::from(vec![
             marker(selected, t),
-            Span::styled(format!("{} ", icon(p)), Style::new().fg(t)),
-            Span::styled(ui::fit(&p.key, width.saturating_sub(12)), fg(if selected { 255 } else { 245 })),
-            Span::styled(ui::fit(name, 8), Style::new().fg(t)),
+            Span::styled(format!("{} ", ico(p)), Style::new().fg(t).add_modifier(Modifier::BOLD)),
+            Span::styled(fit(&p.key, width.saturating_sub(12)), fg(if selected { 255 } else { 245 })),
+            Span::styled(fit(name, 8), Style::new().fg(t)),
         ]),
         selected,
     )
@@ -610,14 +841,14 @@ fn detail_lines(p: &Point, width: usize, ms: u64, epoch: i64) -> Vec<Line<'stati
     let mut v = vec![
         section("selected".into(), 245, width),
         Line::from(vec![
-            Span::styled(format!("{} ", icon(p)), Style::new().fg(t)),
+            Span::styled(format!("{} ", ico(p)), Style::new().fg(t).add_modifier(Modifier::BOLD)),
             Span::styled(p.key.clone(), bold(255)),
             Span::raw(" "),
-            ui::badge(&p.phase.to_uppercase(), t),
+            badge(&p.phase.to_uppercase(), t),
         ]),
     ];
     if let Some(title) = &p.title {
-        v.push(Line::from(Span::styled(ui::fit(title, width), fg(252))));
+        v.push(Line::from(Span::styled(fit(title, width), fg(252))));
     }
     let (s, col) = ui::status_text(p, epoch);
     let mut facts = vec![s];
@@ -627,7 +858,7 @@ fn detail_lines(p: &Point, width: usize, ms: u64, epoch: i64) -> Vec<Line<'stati
     if !p.deps.is_empty() {
         facts.push(format!("deps {}", p.deps.join(", ")));
     }
-    v.push(Line::from(Span::styled(ui::fit(&facts.join(" · "), width), fg(col))));
+    v.push(Line::from(Span::styled(fit(&facts.join(sep()), width), fg(col))));
     v
 }
 
@@ -637,7 +868,11 @@ fn strip_a(f: &mut Frame, app: &mut App, pts: &[Point], area: Rect, order: &[usi
     let (epoch, ms, fake) = (app.clock.epoch_ms, app.clock.anim_ms, app.fake_clear);
     let sel = app.index();
     let mut rows: Vec<(Line<'static>, Option<usize>)> = vec![];
-    let title = if clear { format!("\u{2713} ALL CLEAR · in flight {n}") } else { format!("\u{25cf} NEEDS YOU  {n}") };
+    let title = if clear {
+        format!("{} ALL CLEAR{}in flight {n}", g("\u{2713}", "OK"), sep())
+    } else {
+        format!("{} NEEDS YOU  {n}", g("\u{25cf}", "*"))
+    };
     rows.push((section(title, if clear { 84 } else { RED }, w), None));
     for &i in &order[..n] {
         for l in head_item(&pts[i], why(&pts[i], epoch, fake), sel == Some(i), w, ms, epoch) {
@@ -679,8 +914,9 @@ fn draw_a(f: &mut Frame, app: &mut App, pts: &[Point]) {
         scope2(f, app, pts, s, &labels, false);
         strip_a(f, app, pts, st, &order, n, clear);
     } else {
-        let need = (1 + 2 * n.max(1) + 5) as u16;
-        let sh = if body.height < 16 { body.height } else { need.min(body.height / 2) };
+        // Title, two rows per headline Task, a gap and the four-line selection.
+        let need = (1 + 2 * n.max(1) + 6) as u16;
+        let sh = if body.height < 16 { body.height } else { need.min(body.height.saturating_sub(10)) };
         let [st, s] = Layout::vertical([Constraint::Length(sh), Constraint::Min(0)]).areas(body);
         strip_a(f, app, pts, Rect { x: st.x + 1, width: st.width.saturating_sub(2), ..st }, &order, n, clear);
         if s.height >= 8 {
@@ -688,7 +924,7 @@ fn draw_a(f: &mut Frame, app: &mut App, pts: &[Point]) {
         }
     }
     f.render_widget(Paragraph::new(count_bar(pts)), bar);
-    f.render_widget(Paragraph::new(keys(&KEYS)), key);
+    f.render_widget(Paragraph::new(keys()), key);
 }
 
 // ---------- B: Triage console ----------
@@ -700,7 +936,8 @@ fn pipeline(pts: &[Point], width: usize) -> Line<'static> {
         return Line::raw("");
     }
     let nz: Vec<usize> = (0..6).filter(|&i| n[i] > 0).collect();
-    let mut widths: Vec<usize> = nz.iter().map(|&i| (n[i] * width / total).max(4)).collect();
+    let min = if ascii() { 12 } else { 4 };
+    let mut widths: Vec<usize> = nz.iter().map(|&i| (n[i] * width / total).max(min)).collect();
     let sum: usize = widths.iter().sum();
     if let Some(last) = widths.last_mut() {
         if sum < width {
@@ -714,10 +951,17 @@ fn pipeline(pts: &[Point], width: usize) -> Line<'static> {
             .zip(widths)
             .map(|(&i, w)| {
                 let (name, icon, col) = STAGES[i];
-                Span::styled(
-                    ui::fit(&format!(" {icon} {name} {}", n[i]), w),
-                    Style::new().fg(c(16)).bg(c(col)).add_modifier(Modifier::BOLD),
-                )
+                if ascii() {
+                    // [Build 3=======]
+                    let head = format!("[{name} {}", n[i]);
+                    let fill = w.saturating_sub(head.chars().count() + 1);
+                    Span::styled(format!("{head}{}]", "=".repeat(fill)), bold(col))
+                } else {
+                    Span::styled(
+                        fit(&format!(" {icon} {name} {}", n[i]), w),
+                        Style::new().fg(c(16)).bg(c(col)).add_modifier(Modifier::BOLD),
+                    )
+                }
             })
             .collect::<Vec<_>>(),
     )
@@ -725,19 +969,19 @@ fn pipeline(pts: &[Point], width: usize) -> Line<'static> {
 
 fn card(p: &Point, w: Why, selected: bool, width: usize, epoch: i64) -> Vec<Line<'static>> {
     let col = w.color();
-    let bar = || Span::styled("\u{258d} ", fg(col));
+    let bar = || Span::styled(g("\u{258d} ", "| "), bold(col));
     let a = age(p, epoch);
     let l1 = Line::from(vec![
         bar(),
-        ui::badge(w.label(), c(col)),
+        badge(w.label(), c(col)),
         Span::raw(" "),
         Span::styled(p.key.clone(), bold(255)),
         Span::styled(if a.is_empty() { String::new() } else { format!("  {a}") }, fg(245)),
     ]);
-    let l2 = Line::from(vec![bar(), Span::styled(ui::fit(&p.title.clone().unwrap_or_default(), width.saturating_sub(2)), fg(252))]);
+    let l2 = Line::from(vec![bar(), Span::styled(fit(&p.title.clone().unwrap_or_default(), width.saturating_sub(2)), fg(252))]);
     let l3 = Line::from(vec![
         bar(),
-        Span::styled(ui::fit(&reason(p, w, epoch), width.saturating_sub(2)), fg(if w == Why::Blocked { 210 } else { 245 })),
+        Span::styled(fit(&reason(p, w, epoch), width.saturating_sub(2)), fg(if w == Why::Blocked { 210 } else { 245 })),
     ]);
     vec![sel_style(l1, selected), sel_style(l2, selected), sel_style(l3, selected)]
 }
@@ -745,10 +989,19 @@ fn card(p: &Point, w: Why, selected: bool, width: usize, epoch: i64) -> Vec<Line
 fn age_bar(e: i64, cells: usize) -> Vec<Span<'static>> {
     let k = ((e as f64 / STALE_MS as f64).min(1.0) * cells as f64).round() as usize;
     let col = if e > STALE_MS { 209 } else if e * 4 > STALE_MS * 3 { 221 } else { 84 };
-    vec![
-        Span::styled("\u{25b0}".repeat(k), fg(col)),
-        Span::styled("\u{25b1}".repeat(cells - k), fg(RULE)),
-    ]
+    if ascii() {
+        vec![
+            Span::styled("[", fg(RULE)),
+            Span::styled("#".repeat(k), bold(col)),
+            Span::styled(".".repeat(cells - k), fg(RULE)),
+            Span::styled("]", fg(RULE)),
+        ]
+    } else {
+        vec![
+            Span::styled("\u{25b0}".repeat(k), fg(col)),
+            Span::styled("\u{25b1}".repeat(cells - k), fg(RULE)),
+        ]
+    }
 }
 
 fn draw_b(f: &mut Frame, app: &mut App, pts: &[Point]) {
@@ -784,11 +1037,11 @@ fn draw_b(f: &mut Frame, app: &mut App, pts: &[Point]) {
     };
     let mut hits = vec![];
     if clear {
-        line(f, &mut y, section("\u{2713} ALL CLEAR".into(), 84, w));
+        line(f, &mut y, section(format!("{} ALL CLEAR", g("\u{2713}", "OK")), 84, w));
         line(f, &mut y, Line::from(Span::styled("  Nothing needs you. Agents are working; the radar keeps watch.", fg(245))));
         line(f, &mut y, Line::raw(""));
     } else {
-        line(f, &mut y, section(format!("\u{25cf} NEEDS YOU  {n}"), RED, w));
+        line(f, &mut y, section(format!("{} NEEDS YOU  {n}", g("\u{25cf}", "*")), RED, w));
         let cols = if w >= 110 { 2 } else { 1 };
         let cw = (w - (cols - 1) * 2) / cols;
         for (k, &i) in order[..n].iter().enumerate() {
@@ -808,16 +1061,16 @@ fn draw_b(f: &mut Frame, app: &mut App, pts: &[Point]) {
         .copied()
         .filter(|&i| pts[i].step.is_some() && why(&pts[i], epoch, fake).is_none() && pts[i].phase != "merged")
         .collect();
-    line(f, &mut y, section(format!("{I_CLOCK} IN FLIGHT  {}", flight.len()), 81, w));
+    line(f, &mut y, section(format!("{}IN FLIGHT  {}", g("\u{f017} ", ""), flight.len()), 81, w));
     for &i in &flight {
         let p = &pts[i];
         let t = tone(p, ms);
         let e = elapsed(p, epoch).unwrap_or(0);
         let mut spans = vec![
             marker(sel == Some(i), t),
-            Span::styled(format!("{} ", icon(p)), Style::new().fg(t)),
-            Span::styled(ui::fit(&p.key, 22), bold(252)),
-            Span::styled(ui::fit(&step_text(p), 22), fg(245)),
+            Span::styled(format!("{} ", ico(p)), Style::new().fg(t).add_modifier(Modifier::BOLD)),
+            Span::styled(fit(&p.key, 22), bold(252)),
+            Span::styled(fit(&step_text(p), 22), fg(245)),
         ];
         spans.extend(age_bar(e, 10));
         spans.push(Span::styled(format!(" {}", format_elapsed(e)), fg(245)));
@@ -835,9 +1088,9 @@ fn draw_b(f: &mut Frame, app: &mut App, pts: &[Point]) {
             .map(|&i| ui::name_of(&pts[i].key))
             .collect();
         if !names.is_empty() {
-            let (name, icon, col) = STAGES[s];
-            spans_push(&mut quiet, format!("{icon} {name} "), fg(col));
-            spans_push(&mut quiet, format!("{}   ", names.join(", ")), fg(245));
+            let (name, _, col) = STAGES[s];
+            quiet.push(Span::styled(format!("{} {name} ", stage_icon(s)), bold(col)));
+            quiet.push(Span::styled(format!("{}   ", names.join(", ")), fg(245)));
         }
     }
     line(f, &mut y, Line::from(quiet));
@@ -845,15 +1098,11 @@ fn draw_b(f: &mut Frame, app: &mut App, pts: &[Point]) {
         scope2(f, app, pts, r, &[], true);
         let cap = Rect::new(r.x, r.bottom(), r.width, 1);
         if cap.bottom() <= body.bottom() {
-            f.render_widget(Paragraph::new(Line::from(Span::styled("  radar · sweep = next poll", fg(RULE)))), cap);
+            f.render_widget(Paragraph::new(Line::from(Span::styled(format!("  radar{}sweep = next poll", sep()), fg(RULE)))), cap);
         }
     }
     app.hits.extend(hits);
-    f.render_widget(Paragraph::new(keys(&KEYS)), Rect { height: 1, ..key });
-}
-
-fn spans_push(v: &mut Vec<Span<'static>>, s: String, style: Style) {
-    v.push(Span::styled(s, style));
+    f.render_widget(Paragraph::new(keys()), Rect { height: 1, ..key });
 }
 
 // ---------- C: Callout scope ----------
@@ -906,8 +1155,8 @@ fn draw_c(f: &mut Frame, app: &mut App, pts: &[Point]) {
         let t = tone(p, ms);
         let (s, col) = ui::status_text(p, epoch);
         let line = Line::from(vec![
-            Span::styled(" \u{25b8} ", bold(255)),
-            Span::styled(format!("{} ", icon(p)), Style::new().fg(t)),
+            Span::styled(g(" \u{25b8} ", " > "), bold(255)),
+            Span::styled(format!("{} ", ico(p)), Style::new().fg(t).add_modifier(Modifier::BOLD)),
             Span::styled(p.key.clone(), bold(255)),
             Span::styled(format!("  {}  ", STAGES[stage(p)].0), Style::new().fg(t)),
             Span::styled(s, fg(col)),
@@ -916,64 +1165,72 @@ fn draw_c(f: &mut Frame, app: &mut App, pts: &[Point]) {
         f.render_widget(Paragraph::new(line), ticker);
     }
     f.render_widget(Paragraph::new(count_bar(pts)), bar);
-    f.render_widget(Paragraph::new(keys(&KEYS)), key);
+    f.render_widget(Paragraph::new(keys()), key);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn callout(f: &mut Frame, app: &mut App, pts: &[Point], g: Rect, side: usize, by: u16, (px, py): (u16, u16), i: usize, epoch: i64, ms: u64, fake: bool) {
+fn callout(f: &mut Frame, app: &mut App, pts: &[Point], g_: Rect, side: usize, by: u16, (px, py): (u16, u16), i: usize, epoch: i64, ms: u64, fake: bool) {
     let p = &pts[i];
     let w = why(p, epoch, fake);
     let col = w.map_or_else(|| tone_rgb(p, ms), |w| xterm(w.color()));
+    let color = Color::Rgb(col.0, col.1, col.2);
     let selected = app.index() == Some(i);
     let tag = w.map_or_else(|| p.step.as_ref().map(|s| s.role.to_uppercase()).unwrap_or_default(), |w| w.label().to_string());
     let text = match w {
         Some(w) => reason(p, w, epoch),
-        None => format!("{} · {}", step_text(p), age(p, epoch)),
+        None => format!("{}{}{}", step_text(p), sep(), age(p, epoch)),
     };
-    let gw = g.width.saturating_sub(2) as usize;
+    let gw = g_.width.saturating_sub(2) as usize;
+    let tag_span = if ascii() {
+        Span::styled(format!("[{tag}]"), Style::new().fg(color).add_modifier(Modifier::BOLD))
+    } else {
+        Span::styled(format!(" {tag} "), Style::new().fg(c(16)).bg(color).add_modifier(Modifier::BOLD))
+    };
     let l1 = Line::from(vec![
-        Span::styled(format!(" {tag} "), Style::new().fg(c(16)).bg(Color::Rgb(col.0, col.1, col.2)).add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" {}", ui::fit(ui::name_of(&p.key), gw.saturating_sub(tag.len() + 3))), bold(if selected { 255 } else { 252 })),
+        tag_span,
+        Span::styled(format!(" {}", fit(ui::name_of(&p.key), gw.saturating_sub(tag.len() + 3))), bold(if selected { 255 } else { 252 })),
     ]);
-    let l2 = Line::from(Span::styled(ui::fit(&text, gw), fg(if w == Some(Why::Blocked) { 210 } else { 245 })));
-    let bx = Rect::new(g.x + 1, by, g.width.saturating_sub(2), 2);
+    let l2 = Line::from(Span::styled(fit(&text, gw), fg(if w == Some(Why::Blocked) { 210 } else { 245 })));
+    let bx = Rect::new(g_.x + 1, by, g_.width.saturating_sub(2), 2);
     let style = if selected { Style::new().bg(c(SEL_BG)) } else { Style::new() };
-    let align = if side == 0 { ratatui::layout::Alignment::Right } else { ratatui::layout::Alignment::Left };
+    let align = if side == 0 { Alignment::Right } else { Alignment::Left };
     f.render_widget(Paragraph::new(vec![l1, l2]).alignment(align).style(style), bx);
     app.hits.push((bx, i));
     // Leader line from the box to the point.
-    let dim = mix(col, BG, 0.35);
+    let dim = if ascii() { mix(col, (0, 0, 0), 0.25) } else { mix(col, BG, 0.35) };
+    let (h, v) = (g("\u{2500}", "-"), g("\u{2502}", "|"));
+    let corner = |pixel: &'static str| g(pixel, "+");
     let buf = f.buffer_mut();
     let (by, py, px) = (by as i32, py as i32, px as i32);
-    // Stop beside the glyph; the selected Task keeps its chevrons.
+    // Stop beside the glyph; the selected Task keeps its brackets.
     let gap = if selected { 2 } else { 1 };
     if side == 0 {
         let x_end = px - gap;
-        for x in g.right() as i32..x_end {
-            put(buf, x, by, "\u{2500}", dim, false, 0.0);
+        for x in g_.right() as i32..x_end {
+            put(buf, x, by, h, dim, false, 0.0);
         }
         if by == py {
-            put(buf, x_end, by, "\u{2574}", dim, false, 0.0);
+            put(buf, x_end, by, g("\u{2574}", ">"), dim, true, 0.0);
         } else {
-            put(buf, x_end, by, if py > by { "\u{256e}" } else { "\u{256f}" }, dim, false, 0.0);
+            put(buf, x_end, by, corner(if py > by { "\u{256e}" } else { "\u{256f}" }), dim, false, 0.0);
             for y in by.min(py) + 1..by.max(py) {
-                put(buf, x_end, y, "\u{2502}", dim, false, 0.0);
+                put(buf, x_end, y, v, dim, false, 0.0);
             }
-            put(buf, x_end, py, if py > by { "\u{2570}" } else { "\u{256d}" }, dim, false, 0.0);
+            put(buf, x_end, py, corner(if py > by { "\u{2570}" } else { "\u{256d}" }), dim, false, 0.0);
         }
     } else {
         let x0 = px + gap;
-        for x in x0 + 1..g.x as i32 {
-            put(buf, x, by, "\u{2500}", dim, false, 0.0);
+        for x in x0 + 1..g_.x as i32 {
+            put(buf, x, by, h, dim, false, 0.0);
         }
         if by == py {
-            put(buf, x0, by, "\u{2576}", dim, false, 0.0);
+            put(buf, x0, by, g("\u{2576}", "<"), dim, true, 0.0);
         } else {
-            put(buf, x0, by, if py > by { "\u{256d}" } else { "\u{2570}" }, dim, false, 0.0);
+            put(buf, x0, by, corner(if py > by { "\u{256d}" } else { "\u{2570}" }), dim, false, 0.0);
             for y in by.min(py) + 1..by.max(py) {
-                put(buf, x0, y, "\u{2502}", dim, false, 0.0);
+                put(buf, x0, y, v, dim, false, 0.0);
             }
-            put(buf, x0, py, if py > by { "\u{256f}" } else { "\u{256e}" }, dim, false, 0.0);
+            put(buf, x0, py, corner(if py > by { "\u{256f}" } else { "\u{256e}" }), dim, false, 0.0);
         }
     }
 }
