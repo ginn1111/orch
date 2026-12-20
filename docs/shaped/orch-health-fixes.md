@@ -26,7 +26,7 @@ Three independent fixes from the 2026-12-21 health check of this repository (iss
 - **AC-4**: `gorch/radar/Cargo.lock` resolves `ratatui` to the 0.30 line and no longer contains `lru` 0.12.5 or `paste`; an OSV query of the lockfile reports no advisories (previously RUSTSEC-2026-0002, RUSTSEC-2026-0253 and RUSTSEC-2024-0436).
 - **AC-5**: `cargo build --release --locked --manifest-path gorch/radar/Cargo.toml` succeeds and the radar's `cargo test --locked` passes.
 - **AC-6**: The radar's rendered output for the Scope + Strip layout, in both the kitty and ASCII looks, is unchanged: the existing radar tests (Rust and `gorch/test/radar.test.js`) pass without edits to their expected output.
-- **AC-7**: In `docker/integration/Dockerfile`, each of `omp` and `gh` is either bumped to the version in use on the maintainer's machine (omp 19.8.6, gh 2.105.0 is older than the pin, so `gh` stays at its pin unless a stated reason says otherwise) with checksums refreshed for both architectures, or left unchanged with a comment in the Dockerfile giving the reason.
+- **AC-7**: In `docker/integration/Dockerfile`, `omp` is bumped from 19.6.1 to 19.8.6 (the version in use on the maintainer's machine) with the checksums refreshed for both architectures, or left at 19.6.1 with a comment in the Dockerfile giving the reason. `gh` stays at 2.108.0 (newer than the maintainer's 2.105.0) with a Dockerfile comment saying the pin is intentionally ahead of the host.
 - **AC-8**: `gorch/USAGE.md` quotes the pinned versions it names (Herdr, CAO, Plannotator, `omp`, `gh`) and they match the Dockerfile.
 
 ## Allowed File Scope
