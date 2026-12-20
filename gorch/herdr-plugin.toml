@@ -7,6 +7,8 @@ platforms = ["linux", "macos"]
 
 # Long-lived poller: open it once (`herdr plugin pane open --plugin gorch --entrypoint poller`).
 # Startup hooks run once and exit, so they cannot poll.
+# To open a poller for the focused pane's repo from a key, bind a command in Herdr's config.toml (see USAGE.md):
+#   [[keys.command]] key = "prefix+alt+p" type = "pane" command = "node /path/to/gorch/bin/watcher.js loop"
 [[panes]]
 id = "poller"
 title = "gorch poller"

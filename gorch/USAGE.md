@@ -110,7 +110,15 @@ flowchart LR
    key = "prefix+r"
    type = "plugin_action"
    command = "gorch.rerun"
+
+   # Open the poller in a new pane for the repo of the focused pane; the pane closes when the poller exits.
+   [[keys.command]]
+   key = "prefix+alt+p"
+   type = "pane"
+   command = "node /path/to/gorch/bin/watcher.js loop"
    ```
+
+   The poller binding runs `watcher.js` directly instead of `herdr plugin pane open --plugin gorch --entrypoint poller`: the plugin pane starts in the plugin directory, so without `GINFLOW_REPO` it would poll `gorch/` itself.
 
 5. Check readiness: run the [doctor](#doctor) check.
 
