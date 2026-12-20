@@ -11,7 +11,10 @@ services:
     environment:
       # omp reads its login and settings here (the second mount below).
       PI_CODING_AGENT_DIR: /root/.omp-agent
-    # The container's Inbox, relayed (docker/integration/inbox-relay.js). `docker compose run` publishes it only with --service-ports.
+    # host.docker.internal is the host on Docker Desktop and Colima; this makes it so on Linux too (INTEGRATION_HOST_PORTS relays to it).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # The container's Inbox, relayed (docker/integration/tcp-relay.js). `docker compose run` publishes it only with --service-ports.
     ports:
       - "127.0.0.1:19400:19400"
     env_file:
@@ -29,6 +32,10 @@ services:
         target: /root/.omp
         bind:
           create_host_path: false
+      # omp's runtime dir holds the host's daemon sockets and locks, which a container cannot use: over Docker Desktop or Colima's file
+      # sharing, omp's lstat of the host's daemon.sock fails with ENOTSUP and omp exits at startup. The container gets its own, empty.
+      - type: tmpfs
+        target: /root/.omp/run
       # omp's login and settings, mounted on their own: ~/.omp/agent may be a symlink to a folder outside ~/.omp, which the mount above
       # would carry over as a dangling link. Docker follows the symlink on the host side.
       - type: bind

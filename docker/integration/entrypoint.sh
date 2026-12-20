@@ -31,6 +31,21 @@ wait_for() {
 }
 
 herdr_running() { herdr status server | grep -qx 'status: running'; }
+tcp_open() { (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null; }
+
+# INTEGRATION_HOST_PORTS (space- or comma-separated): host services the mounted configs name as localhost, such as omp's model provider.
+# Each port on the container's 127.0.0.1 is relayed to the same port on the host.
+relay_host_ports() {
+  local port
+  for port in ${INTEGRATION_HOST_PORTS//,/ }; do
+    if ! tcp_open host.docker.internal "$port"; then
+      echo "startup: nothing answers on the host's port $port (INTEGRATION_HOST_PORTS); start that service, or listen on more than 127.0.0.1 if Docker cannot reach it." >&2
+      return 1
+    fi
+    node /usr/local/lib/tcp-relay.js 127.0.0.1 "$port" host.docker.internal "$port" >"$LOGS/host-relay-$port.log" 2>&1 &
+    wait_for "host port $port relay" "$LOGS/host-relay-$port.log" tcp_open 127.0.0.1 "$port" || return 1
+  done
+}
 
 start_tools() {
   # omp's login and settings: compose mounts ~/.omp/agent there on its own, since it may be a symlink out of ~/.omp.
@@ -40,6 +55,8 @@ start_tools() {
     echo "         Log in to omp on your machine; compose mounts its ~/.omp/agent (gorch/USAGE.md -> Running it in Docker)." >&2
     return 1
   fi
+
+  relay_host_ports || return 1
 
   without_token herdr server >"$LOGS/herdr.log" 2>&1 &
   wait_for herdr "$LOGS/herdr.log" herdr_running || return 1
@@ -64,7 +81,7 @@ start_tools() {
 
   local inbox_port
   inbox_port=$(plannotator inbox status | sed -n 's|^ *URL: *http://[^:]*:\([0-9]*\)/.*|\1|p')
-  node /usr/local/lib/inbox-relay.js "$RELAY_PORT" "$inbox_port" >"$LOGS/inbox-relay.log" 2>&1 &
+  node /usr/local/lib/tcp-relay.js 0.0.0.0 "$RELAY_PORT" 127.0.0.1 "$inbox_port" >"$LOGS/inbox-relay.log" 2>&1 &
   wait_for "Inbox relay" "$LOGS/inbox-relay.log" curl --noproxy '*' -s -o /dev/null "http://$(hostname -i):$RELAY_PORT/" || return 1
   echo "startup: the Inbox is at http://127.0.0.1:$RELAY_PORT/ on your machine (run with --service-ports). The check's Inbox links name" >&2
   echo "         the container's own port $inbox_port: open them with $RELAY_PORT instead." >&2

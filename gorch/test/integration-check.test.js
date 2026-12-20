@@ -242,6 +242,12 @@ describe('reporter and script', () => {
     assert.deepEqual(lines, ['PASS  a', 'FAIL  b - why', 'SKIP  c - because', 'DIFF  d - x']);
     assert.equal(r.summary(), 1);
   });
+  it('prints a repeated poll status once per change, per Task', () => {
+    const lines = [];
+    const r = createReporter((l) => lines.push(l.trim()));
+    for (const text of ['s/a: implementer running', 's/b: implementer running', 's/a: implementer running', 's/b: implementer running', 's/a: reviewer running', 's/a: reviewer running', 's/a: implementer running']) r.info(text);
+    assert.deepEqual(lines, ['s/a: implementer running', 's/b: implementer running', 's/a: reviewer running', 's/a: implementer running']);
+  });
   it('selects only the exact ready commit and rejects history-only/default-branch events', async () => {
     const world = await createWorld();
     try {

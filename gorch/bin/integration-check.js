@@ -662,10 +662,42 @@ async function runSourcedScenario() {
     const scheduled = () => taskDefs.map((d) => states().tasks[taskKey({ slug: scenarioSlug, taskId: d.id })]);
     ensure(scheduled().some(Boolean), `poll did not schedule tasks for ${scenarioSlug}`);
     report.pass('Task scheduling', scheduled().filter(Boolean).map((t) => `${t.taskId}:${t.phase}`).join(', '));
+    // A Blocked Run waits for your answer in the Inbox, and the Task goes on from your Human Decision; --no-prompt ends the wait there.
+    // Nothing is read from stdin (the answer is the Inbox's), so this needs no terminal: `docker compose run -T` waits too.
+    const waitForAnswers = args.prompt;
+    const settledPhases = waitForAnswers ? ['published', 'abandoned'] : ['published', 'blocked', 'blocking', 'abandoned'];
+    const awaiting = new Map(); // task key -> the Blocked Run message waiting for an answer
+    const watchDecisions = () => {
+      const current = scheduled();
+      for (const [i, def] of taskDefs.entries()) {
+        const task = current[i];
+        if (!task) continue;
+        const key = taskKey(task);
+        if (task.phase === 'blocked' && awaiting.get(key) !== task.blocked.messageId) {
+          awaiting.set(key, task.blocked.messageId);
+          const question = task.blocked.questions?.[0]?.prompt ?? task.blocked.summary;
+          report.pass(`Task ${def.id} Blocked Run posted to the Inbox`, `${task.blocked.kind}: ${question} (thread ${task.inboxThreadId}, message ${task.blocked.messageId})`);
+          if (waitForAnswers) {
+            const choices = task.blocked.questions?.[0]?.choices ?? [];
+            console.log(`\n>>> ${key} asks in the Inbox (in Docker: http://127.0.0.1:19400/, run with --service-ports).${choices.length ? ` Pick one of ${choices.join(', ')}, or answer in words (that narrows the spec),` : ' Answer it'} and SEND the reply; the next poll takes it.\n`);
+          }
+        } else if (awaiting.has(key) && !['blocked', 'blocking'].includes(task.phase)) {
+          awaiting.delete(key);
+          const decision = task.decision ? `${task.decision.choice}${task.decision.answers?.length ? `: ${task.decision.answers.map((a) => a.answer).join('; ')}` : ''}` : 'recorded';
+          report.pass(`Task ${def.id} Human Decision taken from the Inbox`, `${decision}; now ${task.phase}`);
+        }
+      }
+    };
+    watchDecisions();
     const deadline = Date.now() + args.timeoutMinutes * 60_000;
-    while (Date.now() < deadline && scheduled().some((t) => !t || !['published', 'blocked', 'blocking', 'abandoned'].includes(t.phase))) {
+    while (Date.now() < deadline && scheduled().some((t) => !t || !settledPhases.includes(t.phase))) {
       await sleep(20_000);
       await poll(config, log);
+      watchDecisions();
+    }
+    for (const key of awaiting.keys()) {
+      if (waitForAnswers) report.fail(`${key} Human Decision`, 'no sent answer was taken before the timeout');
+      else report.skip(`${key} Human Decision`, '--no-prompt');
     }
     const tasks = scheduled();
     for (const [i, def] of taskDefs.entries()) {
@@ -679,7 +711,8 @@ async function runSourcedScenario() {
           ensure(prs[0].labels.some((label) => label.name === READY_LABEL), `PR does not have ${READY_LABEL}`);
           report.pass(`Task ${def.id} review/publish`, `${task.reviewedCommit} -> ${prs[0].url} into ${prs[0].baseRefName}, ${READY_LABEL}`);
         } catch (error) { report.fail(`Task ${def.id} review/publish`, error.message); }
-      } else report.fail(`Task ${def.id} review/publish`, `ended in ${task.phase}${task.blocked ? ` (${task.blocked.kind})` : ''}`);
+      } else if (task.phase === 'abandoned') report.skip(`Task ${def.id} review/publish`, 'abandoned by the Human Decision');
+      else report.fail(`Task ${def.id} review/publish`, `ended in ${task.phase}${task.blocked ? ` (${task.blocked.kind})` : ''}`);
     }
     const parent = loadState(stateDir).handoffs[`${handoff.commit}:${handoff.path}`];
     if (parent?.parentPr) report.pass('Parent outcome', `${parent.parentPr.url} (${parent.parentPr.ready ? 'ready' : 'draft'})`);
@@ -709,6 +742,9 @@ async function runSourcedScenario() {
           const parent = Object.values(loadState(stateDir).handoffs).find((h) => h.commit === sourceCommit)?.parentPr;
           if (parent?.url) gh(['pr', 'close', parent.url]);
         } catch (error) { report.fail('cleanup: close scenario Parent PR', error.message); }
+        for (const messageId of Object.values(loadState(stateDir).tasks).map((t) => t.inboxMessageId).filter(Boolean)) {
+          try { inboxProbe.call('resolve_message', { message_id: messageId }); } catch (error) { report.fail(`cleanup: resolve Inbox message ${messageId}`, error.message); }
+        }
         for (const ws of Object.values(loadState(stateDir).tasks).map((t) => t.workspaceId).filter(Boolean)) {
           try { run(base.herdrBin, ['workspace', 'close', ws], { env: ownEnv }); } catch (error) { report.fail(`cleanup: workspace ${ws}`, error.message); }
         }
@@ -724,8 +760,7 @@ async function runSourcedScenario() {
       if (existsSync(work)) rmSync(work, { recursive: true, force: true });
     }
     for (const { name, mock, real } of responses) if (mock) for (const d of diffShapes(MOCK_SAMPLES[mock], real)) report.diff(name, describeDiff(d));
-    for (const { name, mock, real } of responses) if (real) writeFileSync(join(outDir, `${String(++saved).padStart(2, '0')}-${name.replace(/\\W+/g, '-')}.json`), JSON.stringify(real, null, 2));
-    console.log(`\\nReal responses saved in ${outDir}`);
+    console.log(`\nReal responses saved in ${outDir}`);
     process.exitCode = report.summary();
   }
 }

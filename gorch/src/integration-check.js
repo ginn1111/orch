@@ -31,7 +31,7 @@ Options:
 
 Environment (the plugin's own, plus the sandbox):
   GINFLOW_SANDBOX_REPO  owner/name of the sandbox GitHub repository (required; it must not be a repository you care about)
-  --branch mode requires your own \`status: shaped\` commit on that branch. It runs the real watcher against that commit in an isolated local parent branch; generated task branches/PRs are scoped to the spec slug. It does not run an inferred build command.
+  --branch mode requires your own \`status: shaped\` commit on that branch. It runs the real watcher against that commit in an isolated local parent branch; generated task branches/PRs are scoped to the spec slug. A Task that asks a question (a Blocked Run in the Inbox) waits for your sent answer (no terminal needed) and goes on from your Human Decision; with --no-prompt it ends the wait. It does not run an inferred build command.
   GINFLOW_GITHUB_TOKEN  the bot's token (it is passed only to gh and git push); or, for a GitHub App bot, GINFLOW_GITHUB_APP_ID and GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH, the App installed on the sandbox repository
   GINFLOW_BOT_LOGIN     the bot's login, when you want it checked (optional)
   GINFLOW_CAO_URL       cao-server (default http://localhost:9889)
@@ -374,9 +374,14 @@ export const threadMessages = (reply) => (Array.isArray(reply?.thread?.messages)
 
 // ---- report --------------------------------------------------------------------------------------------------------
 
-/** One line per check: `PASS`, `FAIL` or `SKIP`; `DIFF` lines flag real replies that differ from the mocks. */
+/**
+ * One line per check: `PASS`, `FAIL` or `SKIP`; `DIFF` lines flag real replies that differ from the mocks. `info` lines are the polls' log: each
+ * poll repeats a running step's status (`slug/task: implementer running`), so a line equal to the last one for its subject (the text before
+ * the first `: `) is dropped until that subject says something else.
+ */
 export function createReporter(write = (line) => console.log(line)) {
   const counts = { pass: 0, fail: 0, skip: 0, diff: 0 };
+  const lastInfo = new Map();
   const line = (tag, name, detail) => write(`${tag}  ${name}${detail ? ` - ${detail}` : ''}`);
   return {
     counts,
@@ -384,7 +389,13 @@ export function createReporter(write = (line) => console.log(line)) {
     fail: (name, detail) => (counts.fail++, line('FAIL', name, detail)),
     skip: (name, detail) => (counts.skip++, line('SKIP', name, detail)),
     diff: (name, detail) => (counts.diff++, line('DIFF', name, detail)),
-    info: (text) => write(`      ${text}`),
+    info(text) {
+      const colon = text.indexOf(': ');
+      const subject = colon === -1 ? text : text.slice(0, colon);
+      if (lastInfo.get(subject) === text) return;
+      lastInfo.set(subject, text);
+      write(`      ${text}`);
+    },
     summary() {
       write(`\n${counts.pass} passed, ${counts.fail} failed, ${counts.skip} skipped; ${counts.diff} real replies differ from the mocks${counts.diff ? ' (update the mocks)' : ''}.`);
       return counts.fail === 0 ? 0 : 1;

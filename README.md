@@ -108,9 +108,9 @@ gorch works in **Polls**: one pass that moves every Task as far forward as it ca
 herdr plugin pane open --plugin gorch --entrypoint poller
 ```
 
-The pane opens a live radar. Each point represents one Task. From the outside in, the rings show waiting, implementation, review, published PRs and merged Tasks. Red points pulse while a decision is pending or being applied. They stay on the last observed ring. On startup the radar estimates that ring from the PR when available. An × marks an abandoned Task.
+The pane opens a live radar, drawn in solid colour with half-block cells. Each point represents one Task. From the outside in, the rings show waiting, implementation, review, published PRs and merged Tasks. Red points pulse while a decision is pending or being applied. They stay on the last observed ring. On startup the radar estimates that ring from the PR when available. An × marks an abandoned Task. A persistent inspector for the selected Task sits beside the radar.
 
-Use the arrows or the mouse wheel to cycle through Tasks by Spec and Task ID, or click a point (or a row of the list) to select it. Clicking the selected Task only selects it. **Enter** focuses the selected workspace if it is still open. **?** toggles help and **q** stops the poller. In a narrow pane the inspector moves below the scope. If space runs out, a scrolling list replaces the scope.
+Use the arrows or the mouse wheel to cycle through Tasks by Spec and Task ID, or click a point (or a row of the board) to select it. Clicking the selected Task only selects it. **Enter** focuses the selected workspace if it is still open. **?** toggles help and **q** stops the poller. In a narrow pane the inspector moves below the scope. If the scope is too small to show every Task apart, a Task board replaces it: Tasks grouped by Spec with a stage badge, a five-step progress bar and their status, scrolling to keep the selection visible.
 
 The radar needs a **Nerd Font Mono** font and captures the mouse, so a plain drag no longer selects text in the pane: hold **Shift** (**Option** on macOS in most terminals) while dragging to select text.
 
