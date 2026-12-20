@@ -2,6 +2,8 @@
 // process against the mocked seam (fake gh, plannotator, herdr and CAO); only externally visible results are asserted.
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createWorld, implementer, reportResult, reviewer } from '../testkit/world.js';
 
 let w;
@@ -52,12 +54,32 @@ describe('review loop', () => {
     assert.equal(w.prs().length, 1);
   });
 
-  it('treats a missing result.json as a failed step, even with a verdict file', async () => {
+  it('waits for result.json when CAO reports the step done before the agent in its kept tab writes it', async () => {
+    w.shape();
+    let lateStep;
+    w.cao.queue(implementer(), (request) => ((lateStep = request), reviewer('pass', {}, { skipResult: true })(request)));
+    await w.poll();
+    assert.deepEqual(agents(), ['implementer', 'reviewer']);
+    await w.poll();
+    assert.deepEqual(agents(), ['implementer', 'reviewer'], 'no second Reviewer while the first may still write result.json');
+    assert.deepEqual(w.prs(), []);
+    reportResult(lateStep);
+    await w.poll();
+    assert.deepEqual(agents(), ['implementer', 'reviewer']);
+    assert.equal(w.prs().length, 1);
+  });
+
+  it('treats a missing result.json as a failed step once the step timeout has passed, even with a verdict file', async () => {
+    w.commit('main', '.ginflow/workflow.yaml', readFileSync(join(w.dirs.repo, '.ginflow/workflow.yaml'), 'utf8').replace(/step_timeout_seconds: \d+/, 'step_timeout_seconds: 1'));
     w.shape();
     w.cao.queue(implementer(), reviewer('pass', {}, { skipResult: true }), reviewer('pass'));
     await w.poll();
     assert.deepEqual(w.prs(), []);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
     await w.poll();
+    assert.deepEqual(agents(), ['implementer', 'reviewer']);
+    await w.poll();
+    assert.deepEqual(agents(), ['implementer', 'reviewer', 'reviewer']);
     assert.equal(w.prs().length, 1);
   });
 

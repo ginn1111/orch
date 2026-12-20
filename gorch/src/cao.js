@@ -184,6 +184,17 @@ function renameSettledTab(ctx, task) {
 }
 
 /**
+ * CAO judges a step done when the agent's terminal looks idle, which can come before the agent writes result.json: omp keeps its input
+ * prompt on screen while it works. A step whose tab is kept (`teardown: false`) is still running there, so its result.json is waited for,
+ * up to the step's timeout. A torn-down step's agent is gone and nothing waits.
+ */
+function awaitingResult(ctx, task) {
+  const { tabId, startedAt, timeoutSeconds, jobId } = task.step;
+  if (!tabId || !timeoutSeconds || existsSync(join(stepDir(ctx.config, jobId), STEP_FILES.result))) return false;
+  return Date.now() < Date.parse(startedAt) + timeoutSeconds * 1000;
+}
+
+/**
  * Advance one Task's current step for `role`. A step still running is never started twice. A failed step, one whose files say it failed
  * (see the header; `requires` lists the files besides result.json it must have written), or a job CAO no longer knows (HTTP 404), is
  * cleared and reported; a new step starts on the next poll, never in the same one. A completed step is `{ status: 'completed', result, dir }`.
@@ -197,6 +208,7 @@ export async function advanceStep(ctx, task, role, buildRequest, { requires = []
   };
   const judge = (r) => {
     if (r.status === 'running') return r;
+    if (r.status === 'completed' && awaitingResult(ctx, task)) return { status: 'running' };
     renameSettledTab(ctx, task);
     if (r.status !== 'completed') return clear(), r;
     const settled = settle(stepDir(ctx.config, task.step.jobId), requires);
@@ -217,7 +229,7 @@ export async function advanceStep(ctx, task, role, buildRequest, { requires = []
   const before = sessionName ? tabIds(ctx, task) : null;
   task.attempts = { ...task.attempts, [role]: (task.attempts?.[role] ?? 0) + 1 };
   task.stepJobs = [...(task.stepJobs ?? []), jobId];
-  task.step = { role, jobId, attempt: task.attempts[role], agent: request.agent, startedAt: new Date().toISOString(), ...(before ? { tabsBefore: before } : {}) };
+  task.step = { role, jobId, attempt: task.attempts[role], agent: request.agent, startedAt: new Date().toISOString(), timeoutSeconds: request.timeoutSeconds, ...(before ? { tabsBefore: before } : {}) };
   ctx.save();
   let r;
   try {
