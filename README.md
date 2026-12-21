@@ -18,7 +18,7 @@ gorch doctor
 
 If plugin setup stopped because Node.js 20+, Rust or Herdr 0.8.0+ was missing, follow the doctor's recommendations, then run `gorch plugin`. No global npm install is needed. Keep the checkout at `~/.local/share/orch` (or `$XDG_DATA_HOME/orch`): the command, Herdr and the `gorch-shape` skill link to it.
 
-**To update**, rerun the same command. It only fast-forwards a clean checkout on `main`. If you already maintain your own clone, run `npm run setup` there instead.
+**To update**, run `gorch update` (`gorch update --check` only compares your commit with `origin/main`), or rerun the same command. Both only fast-forward a clean checkout on `main`. If you already maintain your own clone, run `npm run setup` there instead.
 
 **For each target repository**, check the [runtime prerequisites](#prerequisites), then replace `~/code/my-app` with the repository path:
 

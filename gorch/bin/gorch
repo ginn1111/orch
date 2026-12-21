@@ -4,6 +4,7 @@ set -eu
 usage() {
     printf '%s\n' 'Usage: gorch <command>' \
         '  doctor                Check machine prerequisites and recommend fixes (read only).' \
+        '  update [--check]      Fast-forward this checkout to origin/main, then rerun plugin setup.' \
         '  plugin [options]      Install or update the Herdr plugin.' \
         '  init <repo> [options] Prepare a target repository and check bot access.' \
         '  integration [command] Run the integration check in a container (gorch integration --help).' \
@@ -91,9 +92,46 @@ integration() {
     esac
 }
 
+# Compare this checkout's HEAD with origin's main commit; fast-forward and rerun plugin setup when they differ. Always exits itself:
+# the script file changes under a running shell, so nothing after the update may be read from it.
+update() {
+    check=0
+    case ${1-} in
+        -h|--help) echo 'Usage: gorch update [--check]  (--check only reports; never changes the checkout)'; exit 0 ;;
+        --check) check=1; shift ;;
+    esac
+    if [ "$#" -ne 0 ]; then
+        echo 'Usage: gorch update [--check]' >&2
+        exit 2
+    fi
+    command -v git >/dev/null || { echo 'gorch: git is required to update.' >&2; exit 2; }
+    root=$(cd "$(bin_dir)/../.." && pwd -P)
+    [ -d "$root/.git" ] || { echo "gorch: $root is not a git checkout; leaving it alone." >&2; exit 1; }
+    [ "$(git -C "$root" symbolic-ref --short HEAD 2>/dev/null || :)" = main ] ||
+        { echo "gorch: $root is not on main; leaving it alone." >&2; exit 1; }
+    git -C "$root" fetch --quiet origin main || { echo 'gorch: could not fetch origin main.' >&2; exit 1; }
+    local_commit=$(git -C "$root" rev-parse HEAD)
+    remote_commit=$(git -C "$root" rev-parse FETCH_HEAD)
+    if [ "$local_commit" = "$remote_commit" ]; then
+        echo "gorch is up to date at $(printf %.8s "$local_commit")."
+        exit 0
+    fi
+    if ! git -C "$root" merge-base --is-ancestor HEAD FETCH_HEAD; then
+        echo "gorch: $root has commits origin/main lacks; cannot fast-forward." >&2
+        exit 1
+    fi
+    echo "gorch $(printf %.8s "$local_commit") -> $(printf %.8s "$remote_commit") on origin/main."
+    [ "$check" -eq 0 ] || exit 0
+    [ -z "$(git -C "$root" status --porcelain)" ] || { echo "gorch: $root has local changes; leaving it alone." >&2; exit 1; }
+    git -C "$root" merge --quiet --ff-only FETCH_HEAD || { echo 'gorch: could not fast-forward.' >&2; exit 1; }
+    cli=$root/gorch/bin/gorch
+    exec "$cli" plugin
+}
+
 case ${1-} in
     -h|--help|help) usage; exit 0 ;;
     integration) shift; integration "$@"; exit 0 ;;
+    update) shift; update "$@" ;;
     plugin|init)
         if ! node_ready; then
             echo 'gorch: Node.js 20+ is required for setup. Run `gorch doctor` for installation advice.' >&2
