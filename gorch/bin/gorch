@@ -4,6 +4,7 @@ set -eu
 usage() {
     printf '%s\n' 'Usage: gorch <command>' \
         '  doctor                Check machine prerequisites and recommend fixes (read only).' \
+        '  start                 Open the gorch poller pane in Herdr.' \
         '  update [--check]      Fast-forward this checkout to origin/main, then rerun plugin setup.' \
         '  plugin [options]      Install or update the Herdr plugin.' \
         '  init <repo> [options] Prepare a target repository and check bot access.' \
@@ -131,6 +132,13 @@ update() {
 case ${1-} in
     -h|--help|help) usage; exit 0 ;;
     integration) shift; integration "$@"; exit 0 ;;
+    start)
+        if [ "$#" -ne 1 ]; then
+            echo 'Usage: gorch start  (opens the poller pane: herdr plugin pane open --plugin gorch --entrypoint poller)' >&2
+            exit 2
+        fi
+        command -v herdr >/dev/null || { echo 'gorch: herdr is required. Run `gorch doctor`.' >&2; exit 2; }
+        exec herdr plugin pane open --plugin gorch --entrypoint poller ;;
     update) shift; update "$@" ;;
     plugin|init)
         if ! node_ready; then

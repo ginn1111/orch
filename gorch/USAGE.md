@@ -101,7 +101,7 @@ Together these do steps 1, 2 and 5 below and link the `gorch-shape` skill. They 
 2. Link the plugin: `herdr plugin link gorch`.
 
 3. Start polling, either way:
-   - open the long-lived poller pane: `herdr plugin pane open --plugin gorch --entrypoint poller`;
+   - open the long-lived poller pane: `gorch start` (runs `herdr plugin pane open --plugin gorch --entrypoint poller`);
    - or schedule `herdr plugin action invoke gorch.poll` from a launchd job or systemd timer.
 
    Herdr startup hooks run once and exit, so they cannot poll.
