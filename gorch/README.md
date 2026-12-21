@@ -6,13 +6,14 @@ Turns a Shaped Spec into reviewed task PRs. Spec: `docs/specs/ginflow-light-orch
 
 - Node 20+ (no npm dependencies).
 - Herdr 0.8.0 or later, running (`herdr status server` says running).
-- `cao-server` reachable (default `http://localhost:9889`), with the agent profiles named in `.ginflow/workflow.yaml` installed.
+- `cao-server` reachable (default `http://localhost:9889`), with the agent profiles named in the role config (`~/.config/gorch/workflow.yaml`, overridden by a committed `.ginflow/workflow.yaml`) installed.
 - Plannotator Inbox turned on (`plannotator inbox`; on a VPS, reach it through `GINFLOW_INBOX_COMMAND`).
 - `gh` installed, and a GitHub bot with write access: a token (`GINFLOW_GITHUB_TOKEN`) or a GitHub App (`GINFLOW_GITHUB_APP_ID` and `GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH`).
-- The target repository contains `.ginflow/` (`workflow.yaml`, prompts, templates).
+- The target repository contains `.ginflow/` (prompts, templates, optionally `workflow.yaml`).
 
 ## Usage
 
+0. Install with the [one-line installer](../README.md#installation) or run `node gorch/bin/install.js plugin` from an existing checkout. Then run `node gorch/bin/install.js init <target-repo>` from that checkout per repository. See [USAGE.md → Setup](USAGE.md#setup).
 1. Configure: `GINFLOW_REPO`, `GINFLOW_GITHUB_TOKEN`, and `GINFLOW_CAO_URL` / `GINFLOW_INBOX_COMMAND` if not the defaults (or the same keys in `$HERDR_PLUGIN_CONFIG_DIR/config.json`).
 2. Check: the doctor, `node gorch/bin/integration-check.js --prereqs-only` (also needs `GINFLOW_SANDBOX_REPO`); see [USAGE.md → Doctor](USAGE.md#doctor).
 3. Link and start polling: `herdr plugin link gorch`, then `herdr plugin pane open --plugin gorch --entrypoint poller` (or schedule `herdr plugin action invoke gorch.poll` from launchd / systemd).
@@ -39,7 +40,7 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | --- | --- | --- |
 | `handoff.js` | Handoff detector | shaped commits, Parent Branch, hand off once (`poll.js` rejects a spec shaped on the default branch) |
 | `task-graph.js` | Task Graph reader | frontmatter shape, branch-safe ids, graph rejections |
-| `spec.js` | Task Graph reader | `createSpecs(git, state)` (`ctx.specs`): `shaped(handoff)`, the Task Graph as shaped; `ofTask(task)`, the spec a Task is built and reviewed against (`specCommit`, else its base, else the shaped commit), its definition, criteria, protocol and spec revision; every Git read once per poll |
+| `spec.js` | Task Graph reader | `createSpecs(git, state, configDir)` (`ctx.specs`): `shaped(handoff)`, the Task Graph as shaped; `ofTask(task)`, the spec a Task is built and reviewed against (`specCommit`, else its base, else the shaped commit), its definition, criteria, protocol and spec revision; every Git read once per poll |
 | `task-lifecycle.js` | State provider, Task phases | a Task's identity, from a `{ slug, taskId }` ref (`taskRef`, `taskKey`, `taskBranch`, `taskWorktree`); one `PHASES` table (Herdr state, deciding, stacked, rerunnable per phase); its record and every change of phase (`begin`, `loopBack`, `publish`, `block`/`postBlock`, `decisionTaken`, `scribeRecorded`, `manualFixed`, `rerun`, `hold`, `startRefresh`/`refreshed`, `merged`, ...); the invariants: `ready_to_merge` comes off before anything is marked, every Blocked Run is a new Inbox message (`blockSeq`, the `attempt` in its idempotency key), a Human Decision restarts the review loop and goes through `refresh` while a dependency merge is pending; EXECUTING, REVIEWING, READY_TO_MERGE, WAITING, NEED_DECISION, RECONCILING (`reportTaskState`) |
 | `stacker.js` | Stacker | `startTasks`: a Task with no dependencies at the shaped commit, with dependencies WAITING until all have passed review, then on their reviewed heads; `followDependencies`: hold a Task stacked on work that is not reviewed, then take the re-reviewed heads (new base, Review Gate again); `takePublishedBranch`: before a published Task is reviewed again, merge origin's copy of its branch (a stacked PR a human merged into it) so the push stays a fast-forward, a conflict is a Blocked Run; `pullRequestTarget` (dependency branch, or Parent Branch with `Merge after:`). Taking the heads is one operation: the commit holding every head (`merge-tree`), then a fast-forward or a `--no-ff` merge; a conflict is aborted and becomes a Blocked Run |
 | `merge.js`, `cleanup.js` | Merge watcher | a merged task PR (recording `mergeCommit` and `mergedHead`) retargets stacked PRs, removes its worktree, closes its workspace, resolves its Inbox thread; `cleanup.js` also owns the agent tab lifecycle: `task.tabs` keeps the latest tab per role (Herdr tab id), `closeRoleTab` runs before the role's next step, `closeAgentTabs` on re-run, and a tab that fails to close is logged, never fatal |
@@ -59,6 +60,8 @@ One poll is `poll.js`: hand off, start Tasks, advance each Task, report its stat
 | `github-app.js` | GitHub App bot | `appJwt` (signs with the private key), `installationToken` (cached, scoped to one repository), `withInstallationToken` (config with `githubToken` set, per Poll) |
 | `git.js` | Git adapter | `run`, `try`, `lines`, `isAncestor`, `cappedDiff` (the 200 000-character cap for prompts and Inbox patches), `show`, `patchIds`, `mergeTree` (conflicts as data), `commitTree` (same inputs, same commit), `push`/`fetch` with the bot's credentials |
 | `state.js` | State | JSON state file, poll lock |
+| `protocol.js` | Protocol | the prompts and templates at the shaped commit; the role config, the global `<configDir>/workflow.yaml` with the committed `.ginflow/workflow.yaml` on top (`mergeWorkflow`, ADR 0004) |
+| `install.js` | Installer | the steps of `bin/install.js` (`plugin`, `init`): tool checks, the Herdr link decision, skill links, `copyMissing` (never overwrites), the `.env.local` additions |
 
 Drift (GLOSSARY.md) lives in `drift.js`: origin's Parent Branch is fetched, then the list is shown to the Reviewer for context and written from Git into the PR body `{{drift}}` section; the Review Verdict carries no drift. Task PR merges are not drift: merge commits, squash commits titled `[{slug}/{task}]`, and (while the task branch exists) commits whose `git patch-id` matches a task branch commit, i.e. rebase merges.
 

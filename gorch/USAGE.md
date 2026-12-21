@@ -29,7 +29,7 @@ flowchart LR
 
 - One agent run is one CAO step: `POST {GINFLOW_CAO_URL}/terminals/run-step` with a plugin-generated `job_id`, the `agent`, the `provider`, the `prompt`, `working_directory` set to the Task's worktree and `timeout` set to `step_timeout_seconds`.
 - The plugin stops waiting after `submitGraceMs` (default 5000, env `GINFLOW_SUBMIT_GRACE_MS`) and collects the result on later Polls from `GET /handoff-results/{job_id}`. A running step is never started twice; a failed one is retried on a later Poll.
-- Roles map to CAO agent profiles in the target repository's `.ginflow/workflow.yaml`: `roles.implementer`, `roles.reviewer` and `roles.scribe`, each with an `agent` and a `provider`. This repository uses `ginflow-implementer`, `ginflow-reviewer` and `ginflow-scribe`, provider `claude_code`, with `max_review_loops: 3` and `step_timeout_seconds: 3600`. Those agent profiles must exist in CAO. How to install agent profiles is CAO's own documentation.
+- Roles map to CAO agent profiles in the role config, `workflow.yaml`: `roles.implementer`, `roles.reviewer` and `roles.scribe`, each with an `agent` and a `provider`, plus `max_review_loops` and `step_timeout_seconds`. The base is the operator's global `~/.config/gorch/workflow.yaml` (`GORCH_CONFIG_DIR`, else `$XDG_CONFIG_HOME/gorch`), read once per Poll; a `.ginflow/workflow.yaml` committed at the shaped commit overrides it key by key, each role replaced whole ([ADR 0004](../docs/adr/0004-global-role-config-read-at-run-time.md)). The installer seeds the global file with `ginflow-implementer`, `ginflow-reviewer` and `ginflow-scribe`, `max_review_loops: 3` and `step_timeout_seconds: 3600`, and installs their profiles (`~/.config/gorch/agents/*.md`, model and provider in the frontmatter) into CAO with `cao install`. Rerun `node gorch/bin/install.js plugin` after editing a profile.
 - The plugin never uses CAO's `assign` or `use_worktree`, and never sends environment variables or the GitHub token to CAO.
 
 ## Prerequisites
@@ -46,9 +46,20 @@ flowchart LR
 - The Plannotator Inbox turned on (`plannotator inbox`), and an Inbox command that reaches it.
 - `gh` installed.
 - A GitHub bot with write access to the target repository: a bot account's token, or a GitHub App installed on the repository (Contents, Pull requests and Issues write) with its private key in a file. The plugin finds the installation from `origin`, mints a one-hour installation token scoped to the repository, and renews it as needed.
-- The target repository contains `.ginflow/`: `workflow.yaml`, the `implement`, `review` and `scribe` prompts, and the templates.
+- The target repository contains `.ginflow/`: the `implement`, `review` and `scribe` prompts and the templates, and optionally its own `workflow.yaml`.
 
 ## Setup
+
+Use the [one-line installer](../README.md#installation) for a fresh install. It runs `plugin` for you. From an existing orch checkout, the commands are:
+
+```sh
+node gorch/bin/install.js plugin                # once per machine: radar build, `herdr plugin link`, skill link, ~/.config/gorch, CAO profiles
+node gorch/bin/install.js init <target-repo>    # per repository: .ginflow/ prompts and templates, .gitignore, .env.local, then the doctor
+```
+
+Together these do steps 1, 2 and 5 below and link the `gorch-shape` skill. They keep your existing files and settings.
+
+`init` asks for the settings `.ginflow/.env.local` lacks when run on a terminal; `--cao-url`, `--inbox-command`, `--app-id` with `--app-key`, or `--token-stdin` answer without asking. Its doctor runs the same checks as the [doctor](#doctor), read-only, against the target repository instead of a sandbox. `node gorch/bin/install.js --help` lists everything.
 
 1. Configure the plugin. Highest first: the project file `<repo>/.ginflow/.env.local`, the environment, `$HERDR_PLUGIN_CONFIG_DIR/config.json`, the defaults. The project file is the operator's, per repository, and must stay untracked: add `.ginflow/.env.local` to `.gitignore` and `chmod 600` it; the plugin warns when it holds credentials and is readable by others or not ignored by git.
 
@@ -64,6 +75,7 @@ flowchart LR
    | `GINFLOW_DEFAULT_BRANCH` | `defaultBranch` | `main` | Parent PR base |
    | `GINFLOW_SUBMIT_GRACE_MS` | `submitGraceMs` | `5000` | how long a CAO submit waits |
    | `HERDR_PLUGIN_STATE_DIR` | – | `<repo>/.git/ginflow` | `state.json`, `requests.jsonl`, poll lock |
+   | `GORCH_CONFIG_DIR` | – | `$XDG_CONFIG_HOME/gorch`, else `~/.config/gorch` | global role config: `workflow.yaml`, `agents/*.md` |
 
    ```json
    {
@@ -125,7 +137,7 @@ flowchart LR
 ## Running a spec
 
 1. On a dedicated branch (never `main`), copy `.ginflow/templates/shaped.md` to `docs/shaped/{slug}.md`. Fill in `slug`, the `tasks` (`id`, `title`, `acceptance`, optional `depends_on`) and the acceptance criteria (`**AC-n**`).
-   An agent can do this from your notes with the `gorch-shape` skill (`gorch/skills/gorch-shape`; link it into your agent's skills folder). `node gorch/skills/gorch-shape/check-spec.js docs/shaped/{slug}.md` checks a spec with the reader gorch runs at handoff.
+   An agent can do this from your notes with the `gorch-shape` skill (`gorch/skills/gorch-shape`; the installer links it into `~/.agents/skills` and `~/.claude/skills`). `node gorch/skills/gorch-shape/check-spec.js docs/shaped/{slug}.md` checks a spec with the reader gorch runs at handoff.
 2. Commit it with `status: shaped`. That commit is the handoff; the branch becomes the Parent Branch.
 3. On the next Poll each Task gets a branch `feat/{slug}/{task_id}`, a worktree `.worktrees/{slug}/{task_id}` and a Herdr workspace labelled `{slug}/{task_id}`. The label never changes.
 4. Follow the Task's status on the workspace's second sidebar line (turn it on with the snippet below). The plugin reports four tokens, once per change: `$state`, `$step` (the running role, or `-`), `$loop` (review loop as `n/max`, or `-`) and `$pr` (the PR URL, or `-`).

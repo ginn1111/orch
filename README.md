@@ -2,6 +2,28 @@
 
 **orch** is the home of **Ginflow**, a spec-first workflow for multi-agent coding, and **gorch** (gin-orchestrator), the Herdr plugin that runs it.
 
+## Installation
+
+Install **gorch** on Linux or macOS with `curl`, Git, Node.js 20+, Rust and Herdr 0.8.0+:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ginn1111/orch/main/install.sh | sh
+```
+
+[The installer](install.sh) builds the Task radar, links gorch into Herdr and installs the agent profiles if CAO is available. Keep the checkout at `~/.local/share/orch` (or `$XDG_DATA_HOME/orch`): Herdr and the `gorch-shape` skill link to it.
+
+**To update**, rerun the same command. It only fast-forwards a clean checkout on `main`. If you already maintain your own clone, run `npm run setup` there instead.
+
+**For each target repository**, check the [runtime prerequisites](#prerequisites), then replace `~/code/my-app` with the repository path:
+
+```sh
+node "${XDG_DATA_HOME:-$HOME/.local/share}/orch/gorch/bin/install.js" init ~/code/my-app
+```
+
+[`init`](#2-prepare-a-target-repository-init) prompts for missing settings and runs the doctor. Once it passes, [start polling](#1-start-polling) in Herdr.
+
+## How it works
+
 You write a **Shaped Spec**: acceptance criteria, Decision Boundaries, and a **Task Graph** in its frontmatter. Commit it with `status: shaped` and gorch takes over:
 
 - each Task gets its own branch, Git worktree and Herdr workspace, stacked on the Tasks it depends on;
@@ -30,47 +52,95 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md). The design is in [P
 | Path | What it is |
 | --- | --- |
 | `gorch/` | the Herdr plugin: manifest (`herdr-plugin.toml`), entry points (`bin/`), modules (`src/`), tests and test fakes |
-| `.ginflow/` | the workflow a target repository carries: `workflow.yaml`, role prompts, spec and PR templates |
+| `.ginflow/` | the workflow a target repository carries (role prompts, spec and PR templates), and the seed of the global role config (`workflow.yaml`, CAO agent profiles) |
 | `docs/` | spec, ADRs, architecture diagrams |
 | `GLOSSARY.md` | the domain language |
 
-## Installation
+## Setup details
+
+Run the examples below from your orch checkout. If you used the [one-line installer](#installation), go there with:
+
+```sh
+cd "${XDG_DATA_HOME:-$HOME/.local/share}/orch"
+```
+
+`node gorch/bin/install.js --help` lists every option. Exit status: 0 done, 1 install error, 2 bad arguments or missing prerequisites.
 
 ### Prerequisites
 
+After checkout, `plugin` checks the first three before building or linking anything. `init` ends with a doctor that checks the run-time services and credentials.
+
 - **Node.js 20+**. gorch has no npm dependencies.
 - **A Rust toolchain** (stable, with `cargo`) to build the Task radar renderer, which is drawn by Ratatui.
-- **A Nerd Font Mono** in the terminal that runs Herdr, so the Task board icons take one cell each.
 - **Herdr 0.8.0 or later**, running (`herdr status server` says running). Linux or macOS.
-- **CAO** (`cao-server`), reachable (default `http://localhost:9889`), with its Herdr terminal backend so each agent step opens as a tab in its Task Workspace:
+- **A Nerd Font Mono** in the terminal that runs Herdr, so the Task board icons take one cell each.
+- **CAO** (`cao` and `cao-server`), reachable (default `http://localhost:9889`), with its Herdr terminal backend so each agent step opens as a tab in its Task Workspace. The installer does not change CAO's settings; set them yourself:
 
   ```sh
   cao config set terminal.backend herdr
   cao config set terminal.herdr_session default
   ```
 
-  Restart `cao-server` after changing these, and only while no Task is running. The agent profiles named in `.ginflow/workflow.yaml` must be installed in CAO.
+  Restart `cao-server` after changing these, and only while no Task is running.
 - **Plannotator Inbox**, turned on once with `plannotator inbox` (locally, or on a VPS reached through an Inbox command such as an ssh wrapper).
 - **`gh`**, logged in as yourself.
 - **A GitHub bot** with write access to the target repository: a bot account's token, or a GitHub App installed on the repository (Contents, Pull requests and Issues write) with its private key in a file.
 
-### Install the plugin
+### 1. Install the plugin: `plugin`
 
-```sh
-git clone git@github.com:ginn1111/orch.git
-cd orch
-npm run radar:build         # builds the radar renderer (gorch/radar/target/release/gorch-radar)
-node --test                 # optional: run the test suite
-herdr plugin link gorch
+The one-liner and `npm run setup` both run `plugin`. It:
+
+1. checks Node, Herdr and `cargo`, and stops with the full list if any is missing; a missing `plannotator` or `gh` is only a warning;
+2. builds the radar renderer (`gorch/radar/target/release/gorch-radar`);
+3. links the plugin into Herdr (`herdr plugin link gorch`). If Herdr already has a gorch from another checkout or from GitHub, it stops and asks you to unlink or uninstall that one;
+4. links the `gorch-shape` skill into `~/.agents/skills` and `~/.claude/skills`, whichever exist. `--skills-dir <dir>` (repeatable) picks other folders. A `gorch-shape` entry that is not this checkout's skill is left alone;
+5. seeds the global role config in `~/.config/gorch/` from this repository's `.ginflow/`, copying only files you do not have yet;
+6. installs the CAO agent profiles from `~/.config/gorch/agents/` with `cao install`.
+
+The global role config holds your agent choices for every repository:
+
+```
+~/.config/gorch/              # or $GORCH_CONFIG_DIR, or $XDG_CONFIG_HOME/gorch
+├── workflow.yaml             # roles -> CAO agent and provider, max_review_loops, step_timeout_seconds
+└── agents/                   # CAO agent profiles: model, provider and tools in the frontmatter
+    ├── ginflow-implementer.md
+    ├── ginflow-reviewer.md
+    └── ginflow-scribe.md
 ```
 
-### Prepare the target repository
+Edit these files to change models or providers, then run `npm run setup` again to reinstall the profiles in CAO. gorch reads `workflow.yaml` on every Poll. A repository that commits its own `.ginflow/workflow.yaml` overrides it key by key, each role replaced whole. Commit one to pin a repository to its own agents ([ADR 0004](docs/adr/0004-global-role-config-read-at-run-time.md)).
 
-The repository you want gorch to work on needs the Ginflow files. Copy `.ginflow/` from this repository into it, then adjust `.ginflow/workflow.yaml` (the CAO agent and provider per role, `max_review_loops`, `step_timeout_seconds`).
+### 2. Prepare a target repository: `init`
+
+```sh
+node gorch/bin/install.js init <target-repo>
+```
+
+The target must be a Git repository whose `origin` is on GitHub. `init`:
+
+1. copies the Ginflow prompts and templates the repository lacks into `.ginflow/`. Files you changed are kept and listed;
+2. adds `.ginflow/.env.local` to `.gitignore`;
+3. adds the settings `.ginflow/.env.local` lacks, and sets the file to mode 600. Keys already in the file are kept;
+4. runs the doctor against the repository (below).
+
+On a terminal it asks for each missing setting: the CAO URL, the Inbox command, and the bot (a token, typed without echo, or a GitHub App's ID and key path). To answer without prompts, for example from a script:
+
+```sh
+# A bot token, read from standard input (never pass a token as an argument)
+pass show github/gorch-bot | node gorch/bin/install.js init ~/code/my-app --token-stdin
+
+# Or a GitHub App
+node gorch/bin/install.js init ~/code/my-app \
+  --cao-url http://localhost:9889 \
+  --inbox-command plannotator \
+  --app-id 123456 --app-key ~/.config/ginflow/app.pem
+```
+
+A token and an App together are rejected: the bot has one identity. Then commit `.ginflow/` and `.gitignore` in the target repository, never `.ginflow/.env.local`.
 
 ### Configure
 
-Put the settings in the untracked project file `<target-repo>/.ginflow/.env.local` (highest precedence), the environment, or `$HERDR_PLUGIN_CONFIG_DIR/config.json`:
+`init` writes the untracked project file `<target-repo>/.ginflow/.env.local`. You can edit it by hand later; it looks like this:
 
 ```sh
 # <target-repo>/.ginflow/.env.local
@@ -84,17 +154,19 @@ GINFLOW_GITHUB_TOKEN=<bot token>
 # GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH=/path/to/app.pem
 ```
 
-Add `.ginflow/.env.local` to the target repository's `.gitignore` and `chmod 600` it; gorch warns when a file holding credentials is readable by others or not ignored. Set `GINFLOW_REPO` in the environment or `config.json` when Herdr does not run from the target repository. Every setting and its default is listed in [gorch/USAGE.md → Setup](gorch/USAGE.md#setup).
+The project file beats the environment, which beats `$HERDR_PLUGIN_CONFIG_DIR/config.json`. gorch warns when a file holding credentials is readable by others or not ignored by git. Set `GINFLOW_REPO` in the environment or `config.json` when Herdr does not run from the target repository. Every setting and its default is listed in [gorch/USAGE.md → Setup](gorch/USAGE.md#setup).
 
 ### Check
 
-The doctor checks every prerequisite at once and creates nothing. It needs a throwaway sandbox repository the bot can write to:
+`init` ends with the doctor. It reads but never creates anything: `cao-server` and its Herdr settings, Herdr, the Inbox, the bot's credential, your own `gh` login, the bot's write access to the target repository, and a role config in `~/.config/gorch/` or the repository. It prints `All prerequisites hold: ...` and exits 0, or one line per missing piece and exits 2. Fix what it reports and run `init` again; nothing it already did is repeated.
+
+The integration check has its own doctor, which tests against a throwaway sandbox repository instead:
 
 ```sh
 GINFLOW_SANDBOX_REPO=owner/sandbox-repo node gorch/bin/integration-check.js --prereqs-only
 ```
 
-It prints `All prerequisites hold: ...` and exits 0, or one line per missing piece and exits 2. Run it from your own terminal, not an agent's shell.
+Run both from your own terminal, not an agent's shell.
 
 ## Usage
 
