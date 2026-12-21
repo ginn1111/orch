@@ -32,7 +32,7 @@ export function reviewerRequest(ctx, task, commit) {
 export function scribeRequest(ctx, task) {
   const { handoff, text, spec, def, protocol } = ctx.specs.ofTask(task);
   const role = protocol.workflow.roles.scribe;
-  if (!role?.agent || !role?.provider) throw new Error('.ginflow/workflow.yaml: roles.scribe needs agent and provider');
+  if (!role?.agent || !role?.provider) throw new Error('workflow.yaml: roles.scribe needs agent and provider');
   if (protocol.scribePrompt === null) throw new Error('.ginflow/prompts/scribe.md is missing at the shaped commit');
   const followupPath = `docs/shaped/${task.slug}-followup-${spec.followupCount + 1}.md`;
   const answers = task.decision.answers.map((a, i) => `## Question ${i + 1}: ${a.prompt}\n\nAnswer: ${a.answer || '(no answer text)'}`).join('\n\n');

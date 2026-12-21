@@ -40,8 +40,9 @@ const ONE_TASK_SPEC = specText({ tasks: [{ id: 'api', title: 'Token refresh endp
 
 export async function createWorld() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ginflow-')));
-  const dirs = { origin: join(root, 'origin.git'), repo: join(root, 'repo'), fake: join(root, 'fake'), bin: join(root, 'bin'), state: join(root, 'state') };
-  for (const d of [dirs.fake, dirs.bin, dirs.state]) mkdirSync(d, { recursive: true });
+  // `config`: an empty global config directory, so the suite never reads the operator's real `~/.config/gorch`.
+  const dirs = { origin: join(root, 'origin.git'), repo: join(root, 'repo'), fake: join(root, 'fake'), bin: join(root, 'bin'), state: join(root, 'state'), config: join(root, 'config') };
+  for (const d of [dirs.fake, dirs.bin, dirs.state, dirs.config]) mkdirSync(d, { recursive: true });
 
   const git = (...args) => execFileSync('git', ['-C', dirs.repo, ...args], { encoding: 'utf8', env: gitEnv }).trim();
   const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
@@ -96,9 +97,10 @@ export async function createWorld() {
     poll({ extraEnv = {} } = {}) {
       // The suite must never reach the developer's real Herdr or GitHub: drop every ambient HERDR_*/token variable
       // and point the plugin at the fakes explicitly.
-      const ambient = Object.fromEntries(Object.entries(gitEnv).filter(([k]) => !/^(HERDR_|GH_|GITHUB_|GINFLOW_)/.test(k)));
+      const ambient = Object.fromEntries(Object.entries(gitEnv).filter(([k]) => !/^(HERDR_|GH_|GITHUB_|GINFLOW_|GORCH_)/.test(k)));
       const env = {
         ...ambient,
+        GORCH_CONFIG_DIR: dirs.config,
         HERDR_BIN_PATH: join(dirs.bin, 'herdr'),
         PATH: `${dirs.bin}:${process.env.PATH}`,
         FAKE_DIR: dirs.fake,
@@ -120,8 +122,8 @@ export async function createWorld() {
     },
     /** Invoke a plugin action as a real process, as Herdr does from a keybinding: `await world.action('attach', { HERDR_WORKSPACE_ID })`. */
     action(name, extraEnv = {}, args = []) {
-      const ambient = Object.fromEntries(Object.entries(gitEnv).filter(([k]) => !/^(HERDR_|GH_|GITHUB_|GINFLOW_)/.test(k)));
-      const env = { ...ambient, HERDR_BIN_PATH: join(dirs.bin, 'herdr'), PATH: `${dirs.bin}:${process.env.PATH}`, FAKE_DIR: dirs.fake, GINFLOW_REPO: dirs.repo, HERDR_PLUGIN_STATE_DIR: dirs.state, ...extraEnv };
+      const ambient = Object.fromEntries(Object.entries(gitEnv).filter(([k]) => !/^(HERDR_|GH_|GITHUB_|GINFLOW_|GORCH_)/.test(k)));
+      const env = { ...ambient, GORCH_CONFIG_DIR: dirs.config, HERDR_BIN_PATH: join(dirs.bin, 'herdr'), PATH: `${dirs.bin}:${process.env.PATH}`, FAKE_DIR: dirs.fake, GINFLOW_REPO: dirs.repo, HERDR_PLUGIN_STATE_DIR: dirs.state, ...extraEnv };
       return new Promise((resolve, reject) => {
         const child = spawn('node', [join(pluginRoot, 'bin', `${name}.js`), ...args], { cwd: root, env });
         let output = '';

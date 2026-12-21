@@ -117,7 +117,9 @@ export async function checkPrerequisites(cfg, io) {
   }
 
   const login = (token) => collapseWhitespace(io.run('gh', ['api', 'user', '--jq', '.login'], { token }));
-  if (!cfg.botToken) need('bot token', 'no bot token: set GINFLOW_GITHUB_TOKEN to the bot account\'s token, or a GitHub App (GINFLOW_GITHUB_APP_ID and GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH) installed on the sandbox repository.');
+  // `cfg.repoLabel`: what the repository checked for the bot's write access is called; the installer's doctor checks the target repository.
+  const repoLabel = cfg.repoLabel ?? 'sandbox repository';
+  if (!cfg.botToken) need('bot token', `no bot token: set GINFLOW_GITHUB_TOKEN to the bot account's token, or a GitHub App (GINFLOW_GITHUB_APP_ID and GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH) installed on the ${repoLabel}.`);
   else {
     try {
       facts.botLogin = cfg.appLogin ?? login(true);
@@ -135,19 +137,19 @@ export async function checkPrerequisites(cfg, io) {
     need('gh login', `your own gh login is not usable (${collapseWhitespace(error.message)}). Run \`gh auth login\`; the rules check reads rulesets with it.`);
   }
 
-  if (!REPO_NAME.test(cfg.sandboxRepo ?? '')) need('sandbox repository', 'no sandbox repository: set GINFLOW_SANDBOX_REPO to owner/name.');
+  if (!REPO_NAME.test(cfg.sandboxRepo ?? '')) need(repoLabel, `no ${repoLabel}: set GINFLOW_SANDBOX_REPO to owner/name.`);
   else if (cfg.botToken && facts.botLogin) {
     try {
       const repo = JSON.parse(io.run('gh', ['repo', 'view', cfg.sandboxRepo, '--json', 'nameWithOwner,defaultBranchRef,viewerPermission'], { token: true }));
       facts.defaultBranch = repo.defaultBranchRef?.name;
-      if (!facts.defaultBranch) need('sandbox repository', `${cfg.sandboxRepo} has no default branch yet; push one commit to it first.`);
+      if (!facts.defaultBranch) need(repoLabel, `${cfg.sandboxRepo} has no default branch yet; push one commit to it first.`);
       if (cfg.appPermissions) {
         // An installation token has no repository role (`viewerPermission` is empty): the permissions GitHub granted the token are the answer.
         const short = APP_WRITE_PERMISSIONS.filter((p) => cfg.appPermissions[p] !== 'write' && cfg.appPermissions[p] !== 'admin');
-        if (short.length > 0) need('sandbox repository', `the GitHub App's installation on ${cfg.sandboxRepo} lacks write for ${short.join(', ')}; grant it in the App's Permissions & events, then accept the change on the installation.`);
-      } else if (!WRITE_ROLES.has(repo.viewerPermission)) need('sandbox repository', `the bot has ${repo.viewerPermission ?? 'no'} permission on ${cfg.sandboxRepo}; it needs write.`);
+        if (short.length > 0) need(repoLabel, `the GitHub App's installation on ${cfg.sandboxRepo} lacks write for ${short.join(', ')}; grant it in the App's Permissions & events, then accept the change on the installation.`);
+      } else if (!WRITE_ROLES.has(repo.viewerPermission)) need(repoLabel, `the bot has ${repo.viewerPermission ?? 'no'} permission on ${cfg.sandboxRepo}; it needs write.`);
     } catch (error) {
-      need('sandbox repository', `the bot cannot read ${cfg.sandboxRepo} (${collapseWhitespace(error.message)}).`);
+      need(repoLabel, `the bot cannot read ${cfg.sandboxRepo} (${collapseWhitespace(error.message)}).`);
     }
   }
   return { missing, manual, facts };

@@ -45,7 +45,7 @@ export function appJwt({ id, privateKeyPath }, now = Date.now()) {
 }
 
 /** `{ owner, repo }` of the repository's `origin`, from an https or ssh URL. */
-function originRepo(config) {
+export function originRepo(config) {
   const url = run('git', ['remote', 'get-url', 'origin'], { cwd: config.repo, env: envWithoutToken() });
   const match = url.match(/[:/]([^/:]+)\/([^/]+?)(?:\.git)?\/?$/);
   if (!match) throw new Error(`cannot tell the GitHub repository from origin "${url}"`);
@@ -98,6 +98,20 @@ export async function withInstallationToken(config, deps) {
 export async function appBotLogin(config, { fetch: fetchImpl = fetch, now = Date.now } = {}) {
   const app = await api(fetchImpl, config.githubApp, appJwt(config.githubApp, now()), 'GET', '/app');
   return `${app.slug}[bot]`;
+}
+
+/**
+ * For the doctor: the GitHub App bot's access to `owner/repo`, `{ app: { token, permissions }, appLogin }`, or `{ appError }` saying what to
+ * fix; `{}` when the config names no App.
+ */
+export async function appAccessFor(config, { owner, repo }) {
+  if (!config.githubApp) return {};
+  try {
+    const app = await installationAccess(config.githubApp, { owner, repo });
+    return { app, appLogin: await appBotLogin(config) };
+  } catch (error) {
+    return { appError: `${error.message}. Check that the configured key is readable here and that the App installation includes ${owner}/${repo}.` };
+  }
 }
 
 export const clearInstallationTokens = () => {

@@ -46,7 +46,7 @@ export function renderTask(config, key, now = Date.now(), env = process.env) {
 
   let maxLoops = '?';
   try {
-    maxLoops = createSpecs(git, state).ofTask(task).protocol.workflow.max_review_loops;
+    maxLoops = createSpecs(git, state, config.configDir).ofTask(task).protocol.workflow.max_review_loops;
   } catch {
     // the spec is gone from the Parent Branch
   }

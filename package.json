@@ -7,6 +7,7 @@
   "scripts": {
     "radar": "node gorch/bin/radar-preview.js",
     "radar:build": "cargo build --release --manifest-path gorch/radar/Cargo.toml",
+    "setup": "node gorch/bin/install.js plugin",
     "test": "node --test"
   }
 }

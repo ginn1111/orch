@@ -40,7 +40,7 @@ export function createContext(config, log = console.log) {
     state,
     log,
     save: () => saveState(config.stateDir, state),
-    specs: createSpecs(git, state),
+    specs: createSpecs(git, state, config.configDir),
     herdr: createHerdr(config, safeEnv),
     cao: createCao(config),
     inbox: createInbox(config, safeEnv),

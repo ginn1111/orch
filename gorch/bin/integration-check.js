@@ -15,7 +15,7 @@ import { envWithToken, envWithoutToken, loadConfig, PROJECT_FILE } from '../src/
 import { createGit, run } from '../src/git.js';
 import { createHerdr } from '../src/herdr.js';
 import { findShapedCommits } from '../src/handoff.js';
-import { appBotLogin, installationAccess } from '../src/github-app.js';
+import { appAccessFor } from '../src/github-app.js';
 import { createInbox, threadName } from '../src/inbox.js';
 import { CHECK_TASKS, checkPrerequisites, checkSpecText, classifyTimeoutResult, createReporter, describeDiff, diffShapes, evaluateRules, graphSettled, isCaoTabName, judgeStepFiles, judgeStepTab, MOCK_SAMPLES, parseArgs, questionStates, roleOfStep, selectSourcedHandoff, sourcedCollision, settledTabName, threadMessages, TIMEOUT_STEP, USAGE } from '../src/integration-check.js';
 import { createContext, poll } from '../src/poll.js';
@@ -53,17 +53,7 @@ const base = loadConfig();
 const sandboxName = process.env.GINFLOW_SANDBOX_REPO;
 // A GitHub App bot needs both its sandbox installation token and its `{slug}[bot]` login (`gh api user` refuses installation tokens).
 const sandboxOwnerRepo = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(sandboxName ?? '');
-let app, appLogin, appError;
-if (base.githubApp && sandboxOwnerRepo) {
-  const [, owner, repo] = sandboxOwnerRepo;
-  try {
-    const access = await installationAccess(base.githubApp, { owner, repo });
-    appLogin = await appBotLogin(base);
-    app = access;
-  } catch (error) {
-    appError = `${error.message}. Check that the configured key is readable here and that the App installation includes ${sandboxName}.`;
-  }
-}
+const { app, appLogin, appError } = sandboxOwnerRepo ? await appAccessFor(base, { owner: sandboxOwnerRepo[1], repo: sandboxOwnerRepo[2] }) : {};
 const cfg = { caoUrl: base.caoUrl, botToken: base.githubToken ?? app?.token, appPermissions: app?.permissions, botLogin: process.env.GINFLOW_BOT_LOGIN, appLogin, sandboxRepo: sandboxName };
 const botEnv = envWithToken({ githubToken: cfg.botToken });
 const ownEnv = envWithoutToken(); // the operator's own `gh` login

@@ -9,8 +9,11 @@ export const TOKEN_ENV_KEYS = ['GINFLOW_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN
 
 export const PROJECT_FILE = '.ginflow/.env.local';
 
+/** The operator's global gorch directory: `workflow.yaml` (the role config's base) and `agents/*.md` (CAO profiles). */
+export const gorchConfigDir = (env = process.env) => env.GORCH_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'gorch');
+
 /** The GitHub credential's keys. A source that sets any of them supplies the whole credential. */
-const CREDENTIAL_KEYS = ['GINFLOW_GITHUB_TOKEN', 'GINFLOW_GITHUB_APP_ID', 'GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH'];
+export const CREDENTIAL_KEYS = ['GINFLOW_GITHUB_TOKEN', 'GINFLOW_GITHUB_APP_ID', 'GINFLOW_GITHUB_APP_PRIVATE_KEY_PATH'];
 
 /** The settings the project file may set: the plugin's environment variables, except GINFLOW_REPO (the file is found through it). */
 const PROJECT_KEYS = new Set(['GINFLOW_CAO_URL', 'GINFLOW_INBOX_COMMAND', 'GINFLOW_DEFAULT_BRANCH', 'GINFLOW_POLL_INTERVAL', 'GINFLOW_SUBMIT_GRACE_MS', ...CREDENTIAL_KEYS]);
@@ -96,6 +99,7 @@ export function loadConfig(env = process.env) {
   return {
     repo,
     stateDir: env.HERDR_PLUGIN_STATE_DIR ?? join(repo, '.git', 'ginflow'),
+    configDir: gorchConfigDir(env),
     caoUrl: (get('GINFLOW_CAO_URL', 'caoUrl') ?? 'http://localhost:9889').replace(/\/$/, ''),
     // Unset means the local `plannotator`. Used by the Inbox bridge.
     inboxCommand: get('GINFLOW_INBOX_COMMAND', 'inboxCommand') ?? 'plannotator',

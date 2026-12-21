@@ -65,7 +65,7 @@ export function startRadar(config, previewTasks) {
       const kept = select(points, selected);
       if (kept !== selected) reseed = true;
       selected = kept;
-      specs = createSpecs(git, state);
+      specs = createSpecs(git, state, config.configDir);
       inspect();
       stateError = '';
     } catch (error) {

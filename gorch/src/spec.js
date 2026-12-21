@@ -3,8 +3,8 @@
 import { loadProtocol } from './protocol.js';
 import { criteriaText, readTaskGraph } from './task-graph.js';
 
-/** One poll's reader of Shaped Specs over `git` (the Git adapter); `state` gives each Task's handoff. */
-export function createSpecs(git, state) {
+/** One poll's reader of Shaped Specs over `git` (the Git adapter); `state` gives each Task's handoff; `configDir` holds the global `workflow.yaml`. */
+export function createSpecs(git, state, configDir) {
   const memo = new Map();
   const once = (key, read) => {
     if (!memo.has(key)) memo.set(key, read());
@@ -35,7 +35,7 @@ export function createSpecs(git, state) {
         def,
         specRevision: once(`blob ${at}:${handoff.path}`, () => git.revParse(`${at}:${handoff.path}`)),
         criteria: criteriaText(spec.body, def.acceptance),
-        protocol: once(`protocol ${handoff.commit}`, () => loadProtocol(git, handoff.commit)),
+        protocol: once(`protocol ${handoff.commit}`, () => loadProtocol(git, handoff.commit, configDir)),
       };
     },
   };

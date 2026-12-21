@@ -150,7 +150,7 @@ describe('the status pane loop', () => {
     w.cao.queue({ state: 'running' });
     await w.poll();
     writeFileSync(`${w.dirs.state}/ginflow-state.json`, '{ half written'); // a read mid-write
-    const env = { ...process.env, HERDR_PLUGIN_STATE_DIR: w.dirs.state, GINFLOW_REPO: w.dirs.repo };
+    const env = { ...process.env, HERDR_PLUGIN_STATE_DIR: w.dirs.state, GINFLOW_REPO: w.dirs.repo, GORCH_CONFIG_DIR: w.dirs.config };
     const child = spawn('node', [new URL('../bin/status.js', import.meta.url).pathname, 'auth-refresh/api', '--watch'], { env });
     let out = '';
     let exited = null;
