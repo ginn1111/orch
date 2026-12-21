@@ -33,6 +33,16 @@ export function onPath(cmd, env = process.env) {
   });
 }
 
+/** The installer and the machine doctor require the same Herdr CLI version. */
+export function checkHerdr(run) {
+  try {
+    const version = firstVersion(run('herdr', ['--version']));
+    if (!version || !versionAtLeast(version, MIN_HERDR)) return `herdr ${version ?? '(unknown version)'} is too old: gorch needs Herdr ${MIN_HERDR} or later.`;
+  } catch {
+    return `herdr is not installed (or not on PATH): gorch needs Herdr ${MIN_HERDR} or later.`;
+  }
+}
+
 /**
  * What `plugin` needs before it changes anything: Node 20+, Herdr 0.8.0+ and cargo (`missing`, one line each). `plannotator` and `gh` are
  * needed only at run time, so their absence is a `warnings` line; `init`'s doctor checks them properly (`plugin` itself reports a missing
@@ -42,12 +52,8 @@ export function checkTools({ nodeVersion, run, has }) {
   const missing = [];
   const warnings = [];
   if (!versionAtLeast(nodeVersion, MIN_NODE)) missing.push(`node ${nodeVersion} is too old: gorch needs Node ${MIN_NODE} or later.`);
-  try {
-    const version = firstVersion(run('herdr', ['--version']));
-    if (!version || !versionAtLeast(version, MIN_HERDR)) missing.push(`herdr ${version ?? '(unknown version)'} is too old: gorch needs Herdr ${MIN_HERDR} or later.`);
-  } catch {
-    missing.push(`herdr is not installed (or not on PATH): gorch needs Herdr ${MIN_HERDR} or later.`);
-  }
+  const herdrError = checkHerdr(run);
+  if (herdrError) missing.push(herdrError);
   if (!has('cargo')) missing.push('cargo is not installed (or not on PATH): it builds the Task radar. Install a stable Rust toolchain.');
   for (const [tool, why] of [['plannotator', 'holds the Inbox'], ['gh', 'talks to GitHub']]) {
     if (!has(tool)) warnings.push(`${tool} is not installed (or not on PATH); gorch needs it at run time: it ${why}.`);

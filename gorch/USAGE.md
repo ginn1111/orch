@@ -50,16 +50,17 @@ flowchart LR
 
 ## Setup
 
-Use the [one-line installer](../README.md#installation) for a fresh install. It runs `plugin` for you. From an existing orch checkout, the commands are:
+The [one-line installer](../README.md#installation) links `~/.local/bin/gorch` for your user, then runs `gorch plugin`. If plugin setup stops, `gorch doctor` is already available. Fix the missing prerequisites and rerun `gorch plugin`. From an existing orch checkout, the commands are:
 
 ```sh
-node gorch/bin/install.js plugin                # once per machine: radar build, `herdr plugin link`, skill link, ~/.config/gorch, CAO profiles
-node gorch/bin/install.js init <target-repo>    # per repository: .ginflow/ prompts and templates, .gitignore, .env.local, then the doctor
+npm run setup               # once per machine: install the plugin and link ~/.local/bin/gorch
+gorch doctor                # machine prerequisites and installation advice
+gorch init <target-repo>    # per repository: .ginflow/ prompts and templates, .gitignore, .env.local, then the doctor
 ```
 
 Together these do steps 1, 2 and 5 below and link the `gorch-shape` skill. They keep your existing files and settings.
 
-`init` asks for the settings `.ginflow/.env.local` lacks when run on a terminal; `--cao-url`, `--inbox-command`, `--app-id` with `--app-key`, or `--token-stdin` answer without asking. Its doctor runs the same checks as the [doctor](#doctor), read-only, against the target repository instead of a sandbox. `node gorch/bin/install.js --help` lists everything.
+`init` asks for the settings `.ginflow/.env.local` lacks when run on a terminal; `--cao-url`, `--inbox-command`, `--app-id` with `--app-key`, or `--token-stdin` answer without asking. Its doctor runs the same checks as the [integration check](#doctor), read-only, against the target repository instead of a sandbox. `gorch init --help` lists all options.
 
 1. Configure the plugin. Highest first: the project file `<repo>/.ginflow/.env.local`, the environment, `$HERDR_PLUGIN_CONFIG_DIR/config.json`, the defaults. The project file is the operator's, per repository, and must stay untracked: add `.ginflow/.env.local` to `.gitignore` and `chmod 600` it; the plugin warns when it holds credentials and is readable by others or not ignored by git.
 
@@ -201,7 +202,9 @@ When a dependency was abandoned, the Blocked Run offers:
 
 ## Doctor
 
-The plugin has no `doctor` command. Its doctor is the integration check's prerequisite mode, which only checks: it starts nothing and creates nothing.
+Run `gorch doctor` from any directory for [machine prerequisites and installation advice](../README.md#prerequisites). Before setup, use `./gorch/bin/gorch doctor` from the checkout. Use `gorch init <target-repo>` to check a target repository and its bot credentials.
+
+To check a sandbox repository without starting a workflow, use the integration check's prerequisite mode:
 
 ```sh
 GINFLOW_SANDBOX_REPO=owner/sandbox-repo node gorch/bin/integration-check.js --prereqs-only
@@ -214,7 +217,7 @@ It reads the same configuration as the plugin, needs `GINFLOW_SANDBOX_REPO` (a t
 | `cao-server` | `GET {GINFLOW_CAO_URL}/health` gets any HTTP answer | start `cao-server`, or set `GINFLOW_CAO_URL` |
 | `CAO settings` | `cao config get terminal.backend` is `herdr` and `terminal.herdr_session` is `default` | `cao config set ...` as above, then restart `cao-server` (only when no Task is EXECUTING or REVIEWING) |
 | `herdr` | `herdr status server` says running | install and start Herdr |
-| `Inbox` | the Inbox command answers `read_thread` | turn the Inbox on with `plannotator inbox`; the check uses the local `plannotator`, so unset `GINFLOW_INBOX_COMMAND` unless it is a local command |
+| `Inbox` | the Inbox command answers `read_thread` | turn the Inbox on with `plannotator inbox`; check `GINFLOW_INBOX_COMMAND` or unset it for the local `plannotator` |
 | `bot token` | a bot identity is configured and `gh` can use it | set `GINFLOW_GITHUB_TOKEN`, or the GitHub App pair installed on the sandbox repository |
 | `bot login` | the token's account equals `GINFLOW_BOT_LOGIN` (only when set) | use the bot's token |
 | `gh login` | your own `gh` login works and is not the bot | `gh auth login` as yourself |

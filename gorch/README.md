@@ -13,7 +13,7 @@ Turns a Shaped Spec into reviewed task PRs. Spec: `docs/specs/ginflow-light-orch
 
 ## Usage
 
-0. Install with the [one-line installer](../README.md#installation) or run `node gorch/bin/install.js plugin` from an existing checkout. Then run `node gorch/bin/install.js init <target-repo>` from that checkout per repository. See [USAGE.md → Setup](USAGE.md#setup).
+0. Install with the [one-line installer](../README.md#installation) or run `npm run setup` from an existing checkout. Run `gorch doctor` to check the machine, then `gorch init <target-repo>` for each repository. See [USAGE.md → Setup](USAGE.md#setup).
 1. Configure: `GINFLOW_REPO`, `GINFLOW_GITHUB_TOKEN`, and `GINFLOW_CAO_URL` / `GINFLOW_INBOX_COMMAND` if not the defaults (or the same keys in `$HERDR_PLUGIN_CONFIG_DIR/config.json`).
 2. Check: the doctor, `node gorch/bin/integration-check.js --prereqs-only` (also needs `GINFLOW_SANDBOX_REPO`); see [USAGE.md → Doctor](USAGE.md#doctor).
 3. Link and start polling: `herdr plugin link gorch`, then `herdr plugin pane open --plugin gorch --entrypoint poller` (or schedule `herdr plugin action invoke gorch.poll` from launchd / systemd).

@@ -4,20 +4,26 @@
 
 ## Installation
 
-Install **gorch** on Linux or macOS with `curl`, Git, Node.js 20+, Rust and Herdr 0.8.0+:
+On Linux or macOS, install the **gorch** command for your user with `curl` and Git:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ginn1111/orch/main/install.sh | sh
 ```
 
-[The installer](install.sh) builds the Task radar, links gorch into Herdr and installs the agent profiles if CAO is available. Keep the checkout at `~/.local/share/orch` (or `$XDG_DATA_HOME/orch`): Herdr and the `gorch-shape` skill link to it.
+[The installer](install.sh) links `gorch` into `~/.local/bin` before it tries to build the plugin. It leaves an existing command alone. If your shell can't find `gorch`, run `export PATH="$HOME/.local/bin:$PATH"` and add it to your shell profile.
+
+```sh
+gorch doctor
+```
+
+If plugin setup stopped because Node.js 20+, Rust or Herdr 0.8.0+ was missing, follow the doctor's recommendations, then run `gorch plugin`. No global npm install is needed. Keep the checkout at `~/.local/share/orch` (or `$XDG_DATA_HOME/orch`): the command, Herdr and the `gorch-shape` skill link to it.
 
 **To update**, rerun the same command. It only fast-forwards a clean checkout on `main`. If you already maintain your own clone, run `npm run setup` there instead.
 
 **For each target repository**, check the [runtime prerequisites](#prerequisites), then replace `~/code/my-app` with the repository path:
 
 ```sh
-node "${XDG_DATA_HOME:-$HOME/.local/share}/orch/gorch/bin/install.js" init ~/code/my-app
+gorch init ~/code/my-app
 ```
 
 [`init`](#2-prepare-a-target-repository-init) prompts for missing settings and runs the doctor. Once it passes, [start polling](#1-start-polling) in Herdr.
@@ -64,11 +70,13 @@ Run the examples below from your orch checkout. If you used the [one-line instal
 cd "${XDG_DATA_HOME:-$HOME/.local/share}/orch"
 ```
 
-`node gorch/bin/install.js --help` lists every option. Exit status: 0 done, 1 install error, 2 bad arguments or missing prerequisites.
+`gorch --help` lists commands. `gorch init --help` lists installer options. Exit status: 0 done, 1 install error, 2 bad arguments or missing prerequisites.
 
 ### Prerequisites
 
-After checkout, `plugin` checks the first three before building or linking anything. `init` ends with a doctor that checks the run-time services and credentials.
+After the [one-line installer](#installation), run `gorch doctor` from any directory in your own terminal (not an agent shell). It lists missing tools and how to install them, even if Node is missing. It never installs anything. Once the tools are on `PATH`, it checks the Herdr version and server, CAO settings and reachability, the Inbox and your `gh` login. It exits 0 if the automated checks pass or 2 if something is missing.
+
+Set `GINFLOW_CAO_URL` or `GINFLOW_INBOX_COMMAND` in your shell if you use a different server or a remote Inbox. The doctor needs no target repository. Select the terminal font yourself; `init` checks the bot's access to each repository.
 
 - **Node.js 20+**. gorch has no npm dependencies.
 - **A Rust toolchain** (stable, with `cargo`) to build the Task radar renderer, which is drawn by Ratatui.
@@ -113,7 +121,7 @@ Edit these files to change models or providers, then run `npm run setup` again t
 ### 2. Prepare a target repository: `init`
 
 ```sh
-node gorch/bin/install.js init <target-repo>
+gorch init <target-repo>
 ```
 
 The target must be a Git repository whose `origin` is on GitHub. `init`:
@@ -127,10 +135,10 @@ On a terminal it asks for each missing setting: the CAO URL, the Inbox command, 
 
 ```sh
 # A bot token, read from standard input (never pass a token as an argument)
-pass show github/gorch-bot | node gorch/bin/install.js init ~/code/my-app --token-stdin
+pass show github/gorch-bot | gorch init ~/code/my-app --token-stdin
 
 # Or a GitHub App
-node gorch/bin/install.js init ~/code/my-app \
+gorch init ~/code/my-app \
   --cao-url http://localhost:9889 \
   --inbox-command plannotator \
   --app-id 123456 --app-key ~/.config/ginflow/app.pem

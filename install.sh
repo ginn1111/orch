@@ -1,5 +1,5 @@
 #!/bin/sh
-# Herdr and gorch-shape link into this checkout, so it must survive installation.
+# The gorch command, Herdr and gorch-shape all link into this checkout.
 set -eu
 
 fail() {
@@ -7,13 +7,10 @@ fail() {
     exit "$2"
 }
 
-main() {
+checkout() {
     repo=https://github.com/ginn1111/orch.git
     dir=${XDG_DATA_HOME:-"$HOME/.local/share"}/orch
-    unset GINFLOW_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
-    for tool in git node; do
-        command -v "$tool" >/dev/null || fail "$tool is required but not on PATH" 2
-    done
+    command -v git >/dev/null || fail "install Git first: https://git-scm.com/downloads" 2
 
     if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
         git clone --depth 1 --branch main "$repo" "$dir" || fail "could not clone $repo" 1
@@ -31,7 +28,34 @@ main() {
     fi
 
     cd "$dir"
-    exec node gorch/bin/install.js plugin "$@"
+}
+
+main() {
+    unset GINFLOW_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
+    if [ "${1-}" = --local ]; then
+        shift  # npm run setup uses the current checkout
+    else
+        checkout
+    fi
+
+    # Install the shell command before checking anything that `gorch doctor` can diagnose.
+    cli=$PWD/gorch/bin/gorch
+    [ -x "$cli" ] || fail "no gorch executable at $cli" 1
+    bin=$HOME/.local/bin
+    mkdir -p "$bin"
+    if [ ! -e "$bin/gorch" ] && [ ! -L "$bin/gorch" ]; then
+        ln -s "$cli" "$bin/gorch"
+    fi
+    if [ ! -L "$bin/gorch" ] || [ "$(readlink "$bin/gorch")" != "$cli" ]; then
+        echo "gorch: $bin/gorch already exists; left alone. Use $cli doctor." >&2
+    else
+        echo "CLI: $bin/gorch"
+        if [ "$(command -v gorch || :)" != "$bin/gorch" ]; then
+            echo 'To use gorch in your shell, run: export PATH="$HOME/.local/bin:$PATH"'
+        fi
+        echo 'Check prerequisites with: gorch doctor'
+    fi
+    exec "$cli" plugin "$@"
 }
 
 # With curl | sh, wait for the whole function before doing any work.

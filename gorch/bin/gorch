@@ -1,0 +1,82 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    printf '%s\n' 'Usage: gorch <command>' \
+        '  doctor                Check machine prerequisites and recommend fixes (read only).' \
+        '  plugin [options]      Install or update the Herdr plugin.' \
+        '  init <repo> [options] Prepare a target repository and check bot access.' \
+        'Use gorch plugin --help or gorch init --help for installer options.'
+}
+
+# Resolve the local command back to its checkout, regardless of the working directory.
+run_node() {
+    script=$0
+    while [ -L "$script" ]; do
+        link=$(readlink "$script")
+        case $link in
+            /*) script=$link ;;
+            *) script=${script%/*}/$link ;;
+        esac
+    done
+    entry=${script%/*}/$1
+    shift
+    exec node "$entry" "$@"
+}
+
+node_ready() {
+    node_version=$(node --version 2>/dev/null || :)
+    major=${node_version#v}
+    [ "${major%%.*}" -ge 20 ] 2>/dev/null
+}
+
+case ${1-} in
+    -h|--help|help) usage; exit 0 ;;
+    plugin|init)
+        if ! node_ready; then
+            echo 'gorch: Node.js 20+ is required for setup. Run `gorch doctor` for installation advice.' >&2
+            exit 2
+        fi
+        run_node install.js "$@" ;;
+    doctor)
+        case ${2-} in
+            -h|--help) echo 'Usage: gorch doctor  (read only; exit 2 for missing prerequisites)'; exit 0 ;;
+        esac
+        if [ "$#" -ne 1 ]; then
+            echo 'Usage: gorch doctor' >&2
+            exit 2
+        fi ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+# Keep the tool inventory usable even before Node or npm is installed.
+unset GINFLOW_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN
+
+missing=0
+need() {
+    printf '  - %s\n' "$1" >&2
+    missing=1
+}
+
+printf 'Checking gorch tools ...\n'
+if ! node_ready; then
+    need "node (${node_version:-not found}): install Node.js 20+ from https://nodejs.org/en/download"
+fi
+command -v git >/dev/null || need 'git: install Git from https://git-scm.com/downloads'
+if ! cargo --version >/dev/null 2>&1 || ! rustc --version >/dev/null 2>&1; then
+    need 'cargo and rustc: install stable Rust from https://rustup.rs/ or run `rustup default stable`.'
+fi
+command -v herdr >/dev/null || need 'herdr: install Herdr 0.8.0+ from https://github.com/herdrdev/herdr/releases'
+if ! command -v cao >/dev/null || ! command -v cao-server >/dev/null; then
+    need 'cao and cao-server: install CAO with `uv tool install git+https://github.com/awslabs/cli-agent-orchestrator.git`.'
+fi
+if [ "${GINFLOW_INBOX_COMMAND:-plannotator}" = plannotator ]; then
+    command -v plannotator >/dev/null || need 'plannotator: install from https://github.com/backnotprop/plannotator/releases or set GINFLOW_INBOX_COMMAND for a remote Inbox.'
+fi
+command -v gh >/dev/null || need 'gh: install GitHub CLI from https://cli.github.com/ and run `gh auth login` as yourself.'
+
+if [ "$missing" -ne 0 ]; then
+    echo 'Install the missing tools or add them to PATH, then rerun the doctor to check services.' >&2
+    exit 2
+fi
+run_node doctor.js

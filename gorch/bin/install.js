@@ -19,8 +19,8 @@ import { checkPrerequisites } from '../src/integration-check.js';
 const USAGE = `gorch installer.
 
 Usage:
-  node gorch/bin/install.js plugin [--skills-dir <dir>]...
-  node gorch/bin/install.js init <target-repo> [options]
+  gorch plugin [--skills-dir <dir>]...
+  gorch init <target-repo> [options]
 
 plugin   Install gorch on this machine, once. Checks Node 20+, Herdr 0.8.0+ and cargo; builds the Task radar; links the plugin into
          Herdr; links the ${SKILL} skill into ~/.agents/skills and ~/.claude/skills (whichever exist); seeds the global role config
@@ -92,7 +92,7 @@ async function installPlugin(args) {
       say(`CAO: installed ${profile}`);
     }
 
-  say(`\nDone. Next, prepare a target repository: node ${join(pluginDir, 'bin', 'install.js')} init <target-repo>`);
+  say('\nDone. Next: gorch doctor, then gorch init <target-repo>');
 }
 
 /** Line prompts on the terminal; `secret` does not echo what is typed. */

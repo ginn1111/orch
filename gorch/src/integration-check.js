@@ -71,13 +71,8 @@ const WRITE_ROLES = new Set(['WRITE', 'MAINTAIN', 'ADMIN']);
 /** What the plugin writes: branch pushes, pull requests, the `ready_to_merge` label. */
 const APP_WRITE_PERMISSIONS = ['contents', 'pull_requests', 'issues'];
 
-/**
- * Check every prerequisite and collect what is missing, so the operator fixes them in one go.
- * `io`: `fetch(url)` (rejects when unreachable), `run(cmd, args, { token })` (stdout; throws on failure; `token: true` runs with the bot's
- * token, `false` with the operator's own `gh` login; `run('cao', ['config', 'get', key])` reads CAO's settings), `inboxCall(action, payload)` (the plugin's Inbox bridge).
- * @returns {Promise<{ missing: { name: string, message: string }[], manual: string[], facts: object }>} `manual`: prerequisites the check could not read.
- */
-export async function checkPrerequisites(cfg, io) {
+/** The checks that need neither a repository nor a GitHub identity. */
+export async function checkServices(cfg, io) {
   const missing = [];
   const manual = [];
   const facts = {};
@@ -111,11 +106,22 @@ export async function checkPrerequisites(cfg, io) {
   try {
     io.inboxCall('read_thread', {});
   } catch (error) {
-    if (error instanceof InboxRefused) need('Inbox', `the local Plannotator Inbox is off or refused the call (${error.message}). Turn it on with \`plannotator inbox\`.`);
-    else if (error instanceof InboxUnreachable) need('Inbox', `the Inbox command is not usable (${error.message}). The check uses the local \`plannotator\`; unset GINFLOW_INBOX_COMMAND unless it is a local command.`);
+    if (error instanceof InboxRefused) need('Inbox', `the Plannotator Inbox is off or refused the call (${error.message}). Turn it on with \`plannotator inbox\` on the Inbox host.`);
+    else if (error instanceof InboxUnreachable) need('Inbox', `the Inbox command is not usable (${error.message}). Check GINFLOW_INBOX_COMMAND or unset it to use the local \`plannotator\`.`);
     else throw error;
   }
+  return { missing, manual, facts };
+}
 
+/**
+ * Check every prerequisite and collect what is missing, so the operator fixes them in one go.
+ * `io`: `fetch(url)` (rejects when unreachable), `run(cmd, args, { token })` (stdout; throws on failure; `token: true` runs with the bot's
+ * token, `false` with the operator's own `gh` login; `run('cao', ['config', 'get', key])` reads CAO's settings), `inboxCall(action, payload)` (the plugin's Inbox bridge).
+ * @returns {Promise<{ missing: { name: string, message: string }[], manual: string[], facts: object }>} `manual`: prerequisites the check could not read.
+ */
+export async function checkPrerequisites(cfg, io) {
+  const { missing, manual, facts } = await checkServices(cfg, io);
+  const need = (name, message) => missing.push({ name, message });
   const login = (token) => collapseWhitespace(io.run('gh', ['api', 'user', '--jq', '.login'], { token }));
   // `cfg.repoLabel`: what the repository checked for the bot's write access is called; the installer's doctor checks the target repository.
   const repoLabel = cfg.repoLabel ?? 'sandbox repository';
