@@ -233,7 +233,7 @@ The saved responses (`--out`) include `CAO handoff-results (timed-out step)` and
 
 ### Running it in Docker
 
-`compose.yaml` at the repository root runs the doctor and the integration check in a container that holds every real tool, pinned: Herdr 0.9.5, CAO v2.5.5, Plannotator 0.29.32, `omp` 19.6.1 and `gh`. On start it runs `herdr server`, sets CAO's `terminal.backend = herdr` and `terminal.herdr_session = default` before `cao-server` starts (so the restart caveat above never applies), installs the agent profiles from `.ginflow/agents/`, and turns on the container's own Inbox. `node --test` does not run there.
+`compose.yaml` at the repository root runs the doctor and the integration check in a container that holds every real tool, pinned: Herdr 0.9.5, CAO v2.5.5, Plannotator 0.29.32, `omp` 19.6.1 and `gh` 2.108.0. On start it runs `herdr server`, sets CAO's `terminal.backend = herdr` and `terminal.herdr_session = default` before `cao-server` starts (so the restart caveat above never applies), installs the agent profiles from `.ginflow/agents/`, and turns on the container's own Inbox. `node --test` does not run there.
 
 Once:
 
