@@ -7,7 +7,11 @@ FROM node:20-bookworm
 ARG TARGETARCH
 ARG HERDR_VERSION=0.9.5
 ARG PLANNOTATOR_VERSION=0.29.32
+# omp stays at 19.6.1 although the maintainer's machine runs 19.8.6: the 19.8.6 release binaries could not be downloaded
+# where this pin was reviewed, so their SHA-256 values could not be computed. To bump, set OMP_VERSION and refresh omp_sha
+# for both architectures below.
 ARG OMP_VERSION=19.6.1
+# gh is intentionally pinned ahead of the maintainer's host (2.105.0); do not downgrade it to match.
 ARG GH_VERSION=2.108.0
 
 # fetch URL DEST SHA256: download one release binary and refuse it unless its checksum matches.
