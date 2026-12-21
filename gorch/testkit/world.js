@@ -106,11 +106,11 @@ export async function createWorld() {
         HERDR_PLUGIN_STATE_DIR: dirs.state,
         GINFLOW_CAO_URL: cao.url,
         GINFLOW_GITHUB_TOKEN: TOKEN,
-        GINFLOW_SUBMIT_GRACE_MS: '300',
+        GINFLOW_SUBMIT_GRACE_MS: '120000', // never reached: a held step ends the grace through hold-hook.js, every other POST settles on its own
         ...extraEnv,
       };
       return new Promise((resolve, reject) => {
-        const child = spawn('node', [join(pluginRoot, 'bin', 'watcher.js'), 'poll'], { cwd: root, env });
+        const child = spawn('node', ['--import', join(here, 'hold-hook.js'), join(pluginRoot, 'bin', 'watcher.js'), 'poll'], { cwd: root, env });
         let output = '';
         child.stdout.on('data', (d) => (output += d));
         child.stderr.on('data', (d) => (output += d));

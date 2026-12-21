@@ -22,7 +22,15 @@ export async function startFakeCao(fakeDir) {
     res.end(JSON.stringify(body));
   };
 
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) =>
+    handle(req, res).catch((error) => {
+      // A scripted agent that throws must fail its step visibly, not leave the POST open until the client gives up.
+      if (!res.headersSent) send(res, 500, { detail: { message: `fake CAO: ${error.stack ?? error}`, kind: 'error' } });
+      else res.destroy();
+    }),
+  );
+
+  async function handle(req, res) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const raw = Buffer.concat(chunks).toString('utf8');
@@ -55,7 +63,11 @@ export async function startFakeCao(fakeDir) {
       const next = queue.shift() ?? defaultOutcome;
       const outcome = typeof next === 'function' ? await next(body) : next;
       jobs.set(body.job_id, outcome);
-      if (outcome.state === 'running') return void held.set(body.job_id, res);
+      if (outcome.state === 'running') {
+        res.writeHead(200, { 'content-type': 'application/json', 'x-fake-held': '1' }); // see hold-hook.js
+        res.flushHeaders();
+        return void held.set(body.job_id, res);
+      }
       if (outcome.state === 'error') {
         return send(res, 502, { detail: { message: outcome.error_message ?? 'agent crashed', kind: 'error', terminal_id: 't1' } });
       }
@@ -70,7 +82,7 @@ export async function startFakeCao(fakeDir) {
       return send(res, 200, { job_id: match[1], ...job });
     }
     send(res, 404, { detail: 'not found' });
-  });
+  }
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 
