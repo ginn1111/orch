@@ -254,27 +254,27 @@ Once:
 
 1. Log in to `omp` on your machine. Your `~/.omp` is mounted read-write, and its `agent` folder (your login and settings) is mounted on its own, so a `~/.omp/agent` that is a symlink to a folder elsewhere still works. Without either, compose refuses to start; with an empty agent folder, the check stops with exit 3 before anything is created.
 2. Copy `docker/integration/integration.env.example` to `docker/integration/integration.env` (untracked) and fill it in: `GINFLOW_SANDBOX_REPO`, and the bot's token or GitHub App. An App's private key goes in `docker/integration/secrets/github-app.pem` (untracked). A `.ginflow/.env.local` in your checkout overrides these settings. The token reaches the check only: Herdr, CAO and the Inbox start without it, so the agents never see it. If your omp config reaches a service on your machine through `localhost` (a model proxy at `http://localhost:20128`, say), list its ports in `INTEGRATION_HOST_PORTS`: inside the container `localhost` is the container, so each listed port is relayed to the same port on your machine. Without it the agents start with no model.
-3. Log in to `gh` as yourself, never as the bot: `make integration-gh-login`. The login is kept in the `gh-config` Docker volume.
+3. Log in to `gh` as yourself, never as the bot: `gorch integration gh-login`. The login is kept in the `gh-config` Docker volume.
 
 Then:
 
 ```sh
-make integration-build
-make integration-prereqs                         # the doctor
-make integration                                 # the full check
-make integration ARGS="--keep --timeout 60"      # ARGS go to integration-check.js
-make integration ARGS="--branch plan/ready --keep" # run an existing marked branch from the sandbox repo
+gorch integration build
+gorch integration prereqs                       # the doctor
+gorch integration                                # the full check
+gorch integration -- --keep --timeout 60      # args after -- go to integration-check.js
+gorch integration -- --branch plan/ready --keep  # run an existing marked branch from the sandbox repo
 ```
 
 For `--branch`, first commit the spec with `status: shaped` on a dedicated branch and push it to the configured throwaway sandbox. The selected branch tip must itself be the commit that sets exactly one spec to `status: shaped`. The harness runs the real watcher against that commit in an isolated local Parent Branch; it does not seed or push the selected source branch. Generated task refs and PRs use the spec slug and are cleaned up unless `--keep` is set; the selected branch and pre-existing refs/PRs are preserved. Output covers branch/ref provenance, watcher handoff, task scheduling, each Blocked Run posted to the Inbox and the Human Decision taken from it, each task's review/publish result, and Parent PR outcome. When a Task asks a question, the check prints where to answer it and keeps polling until you send the reply in the Inbox (`http://127.0.0.1:19400/` in Docker, with `--service-ports`); the Task then goes on from your decision (narrow: the Scribe records it in the spec and the Implementer runs again; fix manually; abandon). It reads nothing from the terminal, so it waits under `docker compose run -T` too; with `--no-prompt`, a Blocked Run ends the wait. Cleanup also resolves the run's Inbox threads. This harness does not infer or run a project build command.
 
-`make` alone lists the targets. Each runs `docker compose` (override with `COMPOSE=...`).
+`gorch integration --help` lists the commands. They work from any directory and always use the checkout the `gorch` command links to; each runs `docker compose` with the project pinned to `orch`, so the `gh-config` volume is the same from every checkout. Docker is the only prerequisite (no Node).
 
-Your checkout is mounted read-only, so the check runs the code you have now, with no rebuild. The saved responses land in `.local/integration-check/<UTC time>/` unless you pass `--out` (a path inside the container, such as `ARGS="--out /out/mine"`). A terminal is attached for the two Inbox prompts, and `make integration` publishes the container's Inbox at `http://127.0.0.1:19400/` on your machine. The check's Inbox links name the container's own port, which startup prints: open them with `19400` instead. To skip those two checks, pass `ARGS=--no-prompt`.
+Your checkout is mounted read-only, so the check runs the code you have now, with no rebuild. The saved responses land in `.local/integration-check/<UTC time>/` unless you pass `--out` (a path inside the container, such as `gorch integration -- --out /out/mine`). A terminal is attached for the two Inbox prompts, and `gorch integration` publishes the container's Inbox at `http://127.0.0.1:19400/` on your machine. The check's Inbox links name the container's own port, which startup prints: open them with `19400` instead. To skip those two checks, pass `--no-prompt` after `--`.
 
-A tool that does not come up stops the check with exit 3 and the end of its log. `make integration-shell` opens `bash` after the same startup, even when a tool failed, so you can look around (`cao ...`, `gh ...`). `make integration-smoke` checks the image itself: versions, startup and argument passing, with no credentials and no model credits.
+A tool that does not come up stops the check with exit 3 and the end of its log. `gorch integration shell` opens `bash` after the same startup, even when a tool failed, so you can look around (`cao ...`, `gh ...`). `gorch integration smoke` checks the image itself: versions, startup and argument passing, with no credentials and no model credits.
 
-The container runs as root. With rootful Docker and a non-root login, what it writes on your machine (new files in `~/.omp`, and `.local/integration-check/` or `docker/integration/secrets/` when Docker creates them) belongs to root. The `make` targets create those two folders as you before the container starts; use rootless Docker if root-owned files in `~/.omp` are a problem.
+The container runs as root. With rootful Docker and a non-root login, what it writes on your machine (new files in `~/.omp`, and `.local/integration-check/` or `docker/integration/secrets/` when Docker creates them) belongs to root. `gorch integration` creates those two folders as you before the container starts; use rootless Docker if root-owned files in `~/.omp` are a problem.
 
 ## When something is wrong
 

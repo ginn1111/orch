@@ -1,4 +1,4 @@
-# The hand-run integration check in a container: `make integration ARGS="[check args]"` (see the Makefile).
+# The hand-run integration check in a container: `gorch integration [-- check args]` (see gorch/bin/gorch).
 # See gorch/USAGE.md -> Running it in Docker. `node --test` does not run here.
 services:
   integration:
@@ -43,7 +43,7 @@ services:
         target: /root/.omp-agent
         bind:
           create_host_path: false
-      # Your own GitHub login (never the bot's): `make integration-gh-login` once.
+      # Your own GitHub login (never the bot's): `gorch integration gh-login` once.
       - type: volume
         source: gh-config
         target: /root/.config/gh

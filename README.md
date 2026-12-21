@@ -70,7 +70,7 @@ Run the examples below from your orch checkout. If you used the [one-line instal
 cd "${XDG_DATA_HOME:-$HOME/.local/share}/orch"
 ```
 
-`gorch --help` lists commands. `gorch init --help` lists installer options. Exit status: 0 done, 1 install error, 2 bad arguments or missing prerequisites.
+`gorch --help` lists commands. `gorch init --help` lists installer options. `gorch integration --help` lists the container integration-check commands. Exit status: 0 done, 1 install error, 2 bad arguments or missing prerequisites.
 
 ### Prerequisites
 
@@ -281,7 +281,7 @@ Keybinding examples are in [gorch/herdr-plugin.toml](gorch/herdr-plugin.toml).
 ```sh
 node --test                                    # unit and scenario tests, with fake gh, herdr, plannotator and CAO
 node gorch/bin/integration-check.js --help     # end-to-end check against real tools (by hand, costs model credits)
-make integration                               # the same check in a container with every tool installed
+gorch integration                               # the same check in a container with every tool installed
 ```
 
 The container setup is in [gorch/USAGE.md → Running it in Docker](gorch/USAGE.md#running-it-in-docker).

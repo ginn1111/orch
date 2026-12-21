@@ -6,11 +6,23 @@ usage() {
         '  doctor                Check machine prerequisites and recommend fixes (read only).' \
         '  plugin [options]      Install or update the Herdr plugin.' \
         '  init <repo> [options] Prepare a target repository and check bot access.' \
+        '  integration [command] Run the integration check in a container (gorch integration --help).' \
         'Use gorch plugin --help or gorch init --help for installer options.'
 }
 
-# Resolve the local command back to its checkout, regardless of the working directory.
-run_node() {
+integration_usage() {
+    printf '%s\n' 'Usage: gorch integration [command] [-- check args]' \
+        '  run (default)  Run the full check; the Inbox is at http://127.0.0.1:19400/. Args after -- go to the check.' \
+        '  build          Build the integration-check image.' \
+        '  gh-login       Log gh in as yourself (never the bot), kept in the gh-config volume.' \
+        '  prereqs        Run the doctor only; creates nothing. Args after -- go to the check.' \
+        '  shell          Open bash in the container after the same startup.' \
+        '  smoke          Smoke-test the image: no credentials, no model credits.' \
+        'Example: gorch integration -- --keep --timeout 60'
+}
+
+# Resolve the local command back to its gorch/bin, regardless of the working directory.
+bin_dir() {
     script=$0
     while [ -L "$script" ]; do
         link=$(readlink "$script")
@@ -19,7 +31,14 @@ run_node() {
             *) script=${script%/*}/$link ;;
         esac
     done
-    entry=${script%/*}/$1
+    case $script in
+        */*) (cd "${script%/*}" && pwd -P) ;;
+        *) pwd -P ;;
+    esac
+}
+
+run_node() {
+    entry=$(bin_dir)/$1
     shift
     exec node "$entry" "$@"
 }
@@ -30,8 +49,51 @@ node_ready() {
     [ "${major%%.*}" -ge 20 ] 2>/dev/null
 }
 
+# The integration check runs from the checkout this command resolves to, whatever the working directory.
+integration() {
+    sub=run
+    if [ "$#" -gt 0 ] && [ "$1" != -- ]; then
+        sub=$1
+    fi
+    [ "$#" -eq 0 ] || shift
+    [ "${1-}" != -- ] || shift
+    case $sub in
+        -h|--help|help) integration_usage; return 0 ;;
+        run|prereqs) ;;
+        build|gh-login|shell|smoke)
+            if [ "$#" -ne 0 ]; then
+                echo "gorch: integration $sub takes no arguments." >&2
+                exit 2
+            fi ;;
+        *) integration_usage >&2; exit 2 ;;
+    esac
+    command -v docker >/dev/null || {
+        echo 'gorch: docker is required: https://docs.docker.com/get-docker/' >&2
+        exit 2
+    }
+
+    root=$(cd "$(bin_dir)/../.." && pwd -P)
+    if [ "$sub" = smoke ]; then
+        exec bash "$root/docker/integration/smoke-test.sh"
+    fi
+    # Created by you before Docker would create them as root (rootful Docker, non-root login).
+    if [ "$sub" != build ]; then
+        mkdir -p "$root/docker/integration/secrets" "$root/.local/integration-check"
+    fi
+    # Pinned so the gh-config volume (your gh login) is the same from every checkout.
+    compose() { exec docker compose -p orch -f "$root/compose.yaml" --project-directory "$root" "$@"; }
+    case $sub in
+        build) compose build integration ;;
+        gh-login) compose run --rm integration gh auth login ;;
+        prereqs) compose run --rm integration --prereqs-only "$@" ;;
+        run) compose run --rm --service-ports integration "$@" ;;
+        shell) compose run --rm integration bash ;;
+    esac
+}
+
 case ${1-} in
     -h|--help|help) usage; exit 0 ;;
+    integration) shift; integration "$@"; exit 0 ;;
     plugin|init)
         if ! node_ready; then
             echo 'gorch: Node.js 20+ is required for setup. Run `gorch doctor` for installation advice.' >&2
