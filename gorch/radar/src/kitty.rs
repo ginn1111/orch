@@ -5,8 +5,10 @@
 //! herdr re-uploads an image to the outer terminal by deleting it first, so an image whose pixels
 //! change every frame blinks. Nothing here is re-uploaded per frame:
 //!   BASE     disc, stage-tinted rings, Spec spokes, rim ticks (z=-4); uploaded when the size changes
-//!   SWEEP+k  FRAMES pre-rendered trail positions (z=-3), uploaded with the base; animating is only
-//!            moving one placement. The soft trail hides its own 3 degree steps.
+//!   SWEEP+k  FRAMES pre-rendered trail positions (z=-3), uploaded with the base, each at 1/SUB of
+//!            the trail's strength. SUB stacked placements split between the two frames either side
+//!            of the arm cross-fade them, so the trail glides in SUB sub-steps per 3 degree frame
+//!            and animating is only adding or removing a placement.
 //!   ARM+k    three glow sprites (dim, mid, bright) uploaded once per cell size; the arm is ~60
 //!            placements of them along the sweep line (z=-2), moved every frame at 60 FPS with
 //!            sub-cell pixel offsets (`X=`, `Y=`), so the arm is graphics yet no image data is sent
@@ -27,12 +29,14 @@ use crate::theme::{xterm, STAGES};
 
 const BASE: u32 = 7101;
 const DOTS: [u32; 2] = [7102, 7103];
-const SWEEP: u32 = 7200;
+pub(crate) const SWEEP: u32 = 7200;
 const ARM: u32 = 7400;
 /// Sprite diameter and spacing along the arm, in cell widths.
 const ARM_DIAMETER: f32 = 1.3;
 const ARM_SPACING: f32 = 0.55;
-const FRAMES: u32 = 120;
+pub(crate) const FRAMES: u32 = 120;
+/// Stacked trail placements: the cross-fade between two frames has SUB + 1 levels.
+pub(crate) const SUB: u32 = 4;
 /// Pixels per cell width; the terminal scales each image to the real cell size.
 const BASE_CELL: f32 = 16.0;
 const SWEEP_CELL: f32 = 4.0;
@@ -66,7 +70,8 @@ pub(crate) struct Kitty {
     /// Set by the frame being drawn; `flush` consumes it.
     pub req: Option<Request>,
     geometry: Option<(Rect, usize, u32, u32)>,
-    sweep_shown: Option<u32>,
+    /// Trail images on screen with their placement counts; a count of 0 is an empty slot.
+    sweep_shown: [(u32, u32); 2],
     dots: Option<(u64, usize)>,
     /// Cell size the arm sprites were drawn for, and how many placements each sprite has now.
     sprites: Option<(u32, u32)>,
@@ -98,10 +103,10 @@ fn delete(out: &mut impl Write, id: u32) -> io::Result<()> {
     write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")
 }
 
-fn place(out: &mut impl Write, id: u32, z: i32, disc: Rect) -> io::Result<()> {
+fn place(out: &mut impl Write, id: u32, p: u32, z: i32, disc: Rect) -> io::Result<()> {
     write!(
         out,
-        "\x1b7\x1b[{};{}H\x1b_Ga=p,i={id},p=1,c={},r={},z={z},C=1,q=2\x1b\\\x1b8",
+        "\x1b7\x1b[{};{}H\x1b_Ga=p,i={id},p={p},c={},r={},z={z},C=1,q=2\x1b\\\x1b8",
         disc.y + 1,
         disc.x + 1,
         disc.width,
@@ -120,8 +125,33 @@ impl Kitty {
         }
         self.clear_arm(out)?;
         self.geometry = None;
-        self.sweep_shown = None;
+        self.sweep_shown = [(0, 0); 2];
         self.dots = None;
+        Ok(())
+    }
+
+    /// Move the trail placements to `want`: new placements go up before old ones come down, so the
+    /// trail never dims in between.
+    fn show_sweep(
+        &mut self,
+        out: &mut impl Write,
+        want: [(u32, u32); 2],
+        disc: Rect,
+    ) -> io::Result<()> {
+        let count = |list: &[(u32, u32); 2], id: u32| -> u32 {
+            list.iter().filter(|e| e.0 == id).map(|e| e.1).sum()
+        };
+        for &(id, n) in &want {
+            for p in count(&self.sweep_shown, id) + 1..=n {
+                place(out, id, p, -3, disc)?;
+            }
+        }
+        for &(id, n) in &self.sweep_shown {
+            for p in count(&want, id) + 1..=n {
+                write!(out, "\x1b_Ga=d,d=i,i={id},p={p},q=2\x1b\\")?;
+            }
+        }
+        self.sweep_shown = want;
         Ok(())
     }
 
@@ -228,14 +258,9 @@ impl Kitty {
             }
             self.geometry = Some(key);
         }
-        let turn = ((PI / 2.0 - req.sweep) / TAU).rem_euclid(1.0);
-        let frame = SWEEP + (turn * FRAMES as f32).round() as u32 % FRAMES;
-        if self.sweep_shown != Some(frame) {
-            if let Some(old) = self.sweep_shown {
-                write!(out, "\x1b_Ga=d,d=i,i={old},q=2\x1b\\")?;
-            }
-            place(out, frame, -3, req.disc)?;
-            self.sweep_shown = Some(frame);
+        let want = sweep_frames(req.sweep);
+        if self.sweep_shown != want {
+            self.show_sweep(out, want, req.disc)?;
         }
         // The arm moves every frame, so every frame flushes.
         self.place_arm(out, &req, cell)?;
@@ -472,7 +497,27 @@ fn sprite(d: usize, level: u32) -> Vec<u8> {
     buf
 }
 
-/// The fading trail behind an arm at `angle`; transparent everywhere else.
+/// Trail images and placement counts for the arm at `sweep`: the frame at or behind the arm and the
+/// next one, weighted by how far the arm has moved between them. Counts always add up to SUB.
+pub(crate) fn sweep_frames(sweep: f32) -> [(u32, u32); 2] {
+    let f = ((PI / 2.0 - sweep) / TAU).rem_euclid(1.0) * FRAMES as f32;
+    let k = f.floor() as u32 % FRAMES;
+    let n = ((f - f.floor()) * SUB as f32).round() as u32;
+    let (k, n) = if n == SUB {
+        ((k + 1) % FRAMES, 0)
+    } else {
+        (k, n)
+    };
+    [(SWEEP + k, SUB - n), (SWEEP + (k + 1) % FRAMES, n)]
+}
+
+/// Interleaved gradient noise in [0, 1): a dither threshold per pixel.
+fn dither(px: usize, py: usize) -> f32 {
+    (52.982_92 * (0.067_110_56 * px as f32 + 0.005_837_15 * py as f32).fract()).fract()
+}
+
+/// The fading trail behind an arm at `angle`, at 1/SUB strength; transparent everywhere else. Alpha
+/// is dithered so the faint tail survives the 8-bit quantisation at that strength.
 fn sweep(req: &Request, angle: f32, w: usize, h: usize, pw: f32, ph: f32) -> Vec<u8> {
     let g = Geo::new(req, pw, ph);
     let mut buf = vec![0u8; w * h * 4];
@@ -490,7 +535,11 @@ fn sweep(req: &Request, angle: f32, w: usize, h: usize, pw: f32, ph: f32) -> Vec
             let off = (y.atan2(x) - angle).rem_euclid(TAU);
             if off < TRAIL {
                 let t = 1.0 - off / TRAIL;
-                over(o, green, t * t * t * 0.16 * (0.35 + 0.65 * rp / rim) * edge);
+                let a = t * t * t * 0.16 / SUB as f32 * (0.35 + 0.65 * rp / rim) * edge;
+                let a = (a * 255.0 + dither(px, py)).floor().min(255.0) as u8;
+                if a > 0 {
+                    o.copy_from_slice(&[green.0, green.1, green.2, a]);
+                }
             }
         }
     }

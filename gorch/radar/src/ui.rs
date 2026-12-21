@@ -1,6 +1,5 @@
-//! Frame composition: header, the radar scope beside (or above) the attention strip, a stage count
-//! bar, key hints and the message line. The Task board takes the scope's place when the scope cannot
-//! fit every Task apart.
+//! Frame composition: header, the radar scope beside (or above) the attention strip, key hints and
+//! the message line. The Task board takes the scope's place when the scope cannot fit every Task apart.
 
 use std::cmp::Reverse;
 
@@ -252,10 +251,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 fn frame(f: &mut Frame, app: &mut App, pts: &[Point], sel: Option<usize>) {
     let epoch = app.clock.epoch_ms;
     let q = order(pts, epoch);
-    let [head, body, bar, key, msg] = Layout::vertical([
+    let [head, body, key, msg] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
-        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
@@ -297,7 +295,6 @@ fn frame(f: &mut Frame, app: &mut App, pts: &[Point], sel: Option<usize>) {
             draw_scope(f, app, pts, sel, s, &labels);
         }
     }
-    f.render_widget(Paragraph::new(count_bar(pts)), bar);
     f.render_widget(Paragraph::new(keys(app.snap.preview)), key);
     message(f, app, msg);
 }
@@ -334,30 +331,6 @@ fn header(f: &mut Frame, app: &App, pts: &[Point], area: Rect, q: &Queue) {
         Paragraph::new(Line::from(Span::styled(right, fg(245)))).alignment(Alignment::Right),
         area,
     );
-}
-
-fn count_bar(pts: &[Point]) -> Line<'static> {
-    let mut n = [0usize; 6];
-    for p in pts.iter().filter(|p| p.phase != "abandoned") {
-        n[if p.blocked { 5 } else { stage(p) }] += 1;
-    }
-    let mut spans = vec![Span::raw(" ")];
-    for (i, (name, _, color)) in STAGES.iter().enumerate() {
-        let off = n[i] == 0;
-        spans.push(Span::styled(
-            format!("{} ", STAGE_LETTERS[i]),
-            if off { fg(RULE) } else { bold(*color) },
-        ));
-        spans.push(Span::styled(
-            format!("{name} "),
-            fg(if off { RULE } else { 245 }),
-        ));
-        spans.push(Span::styled(
-            format!("{}    ", n[i]),
-            if off { fg(RULE) } else { bold(255) },
-        ));
-    }
-    Line::from(spans)
 }
 
 fn keys(preview: bool) -> Line<'static> {

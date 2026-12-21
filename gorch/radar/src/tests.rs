@@ -675,3 +675,27 @@ fn errors_use_the_warning_line_and_notices_the_info_line() {
     app.snap.message = "Sample Task, no live workspace".into();
     assert!(text(&draw(&mut app, 100, 30)).contains("i Sample Task, no live workspace"));
 }
+
+#[test]
+fn sweep_trail_tracks_the_arm_across_the_wrap() {
+    use crate::kitty::{sweep_frames, FRAMES, SUB, SWEEP};
+    use std::f32::consts::{PI, TAU};
+    let steps = FRAMES * SUB * 8;
+    for i in 0..steps {
+        // The arm turns clockwise from 12 o'clock.
+        let turn = i as f32 / steps as f32;
+        let frames = sweep_frames(PI / 2.0 - TAU * turn);
+        assert_eq!(frames[0].1 + frames[1].1, SUB, "at turn {turn}");
+        let (k, n) = (frames[0].0 - SWEEP, frames[1].1);
+        assert!(k < FRAMES && frames[1].0 - SWEEP == (k + 1) % FRAMES);
+        // Where the trail sits, in frames, against where the arm is.
+        let shown = k as f32 + n as f32 / SUB as f32;
+        let arm = turn * FRAMES as f32;
+        let gap =
+            (shown - arm + FRAMES as f32 / 2.0).rem_euclid(FRAMES as f32) - FRAMES as f32 / 2.0;
+        assert!(
+            gap.abs() <= 0.5 / SUB as f32 + 1e-3,
+            "trail {shown} vs arm {arm}"
+        );
+    }
+}
