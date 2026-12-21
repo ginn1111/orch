@@ -1,6 +1,6 @@
 ---
 slug: orch-health-fixes
-status: shaped # draft | shaped | completed. Committing `shaped` hands the spec off; this branch becomes the Parent Branch.
+status: completed # draft | shaped | completed. Committing `shaped` hands the spec off; this branch becomes the Parent Branch.
 followup_count: 0
 tasks:
   - id: suite-green
