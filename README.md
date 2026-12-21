@@ -172,6 +172,7 @@ The integration check has its own doctor, which tests against a throwaway sandbo
 
 ```sh
 GINFLOW_SANDBOX_REPO=owner/sandbox-repo node gorch/bin/integration-check.js --prereqs-only
+gorch integration prereqs        # the same, in the container
 ```
 
 Run both from your own terminal, not an agent's shell.
