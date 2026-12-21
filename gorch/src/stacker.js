@@ -196,7 +196,7 @@ export function startTasks(ctx) {
       if (existing && existing.phase !== 'waiting') continue;
       const dependencies = dependencyRecords(ctx, handoff.slug, def);
       const pending = dependencyIds(ctx, handoff.slug, def).filter((id, i) => !hasPassedReview(dependencies[i]));
-      const start = dependencies.length === 0 ? handoff.commit : dependencies[0].reviewedCommit;
+      const start = dependencies.length === 0 ? handoff.commit : dependencies[0]?.reviewedCommit;
       try {
         if (pending.length > 0) {
           if (!existing) addWaiting(ctx, { handoff, def }, ensureTaskWorktree(ctx, ref, handoff.commit), handoff.commit, pending);
