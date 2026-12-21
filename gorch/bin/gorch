@@ -4,7 +4,7 @@ set -eu
 usage() {
     printf '%s\n' 'Usage: gorch <command>' \
         '  doctor                Check machine prerequisites and recommend fixes (read only).' \
-        '  start                 Open the gorch poller pane in Herdr.' \
+        '  start [--herdr]       Run the poller in this terminal, or open it as a Herdr pane with --herdr.' \
         '  update [--check]      Fast-forward this checkout to origin/main, then rerun plugin setup.' \
         '  plugin [options]      Install or update the Herdr plugin.' \
         '  init <repo> [options] Prepare a target repository and check bot access.' \
@@ -133,12 +133,19 @@ case ${1-} in
     -h|--help|help) usage; exit 0 ;;
     integration) shift; integration "$@"; exit 0 ;;
     start)
-        if [ "$#" -ne 1 ]; then
-            echo 'Usage: gorch start  (opens the poller pane: herdr plugin pane open --plugin gorch --entrypoint poller)' >&2
+        case ${2-} in
+            -h|--help) echo 'Usage: gorch start [--herdr]  (poller in this terminal; --herdr opens it as a Herdr pane)'; exit 0 ;;
+        esac
+        if [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != --herdr ]; }; then
+            echo 'Usage: gorch start [--herdr]' >&2
             exit 2
         fi
-        command -v herdr >/dev/null || { echo 'gorch: herdr is required. Run `gorch doctor`.' >&2; exit 2; }
-        exec herdr plugin pane open --plugin gorch --entrypoint poller ;;
+        if [ "${2-}" = --herdr ]; then
+            command -v herdr >/dev/null || { echo 'gorch: herdr is required. Run `gorch doctor`.' >&2; exit 2; }
+            exec herdr plugin pane open --plugin gorch --entrypoint poller
+        fi
+        node_ready || { echo 'gorch: Node.js 20+ is required. Run `gorch doctor` for installation advice.' >&2; exit 2; }
+        run_node watcher.js loop ;;
     update) shift; update "$@" ;;
     plugin|init)
         if ! node_ready; then
